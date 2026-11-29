@@ -268,22 +268,71 @@ const round2 = (n) => Math.round(n * 100) / 100;
 
 // ---------- inventory helpers (shared by checkout, cancel, GIF, reconcile) ----------
 
-// Adds `qty` back to a product's stock. Products with untracked stock
-// (stock = null) are left alone.
-async function restoreStock(id, qty) {
-  const rows = await supabaseFetch(`products?id=eq.${id}&select=stock`);
-  const current = rows && rows[0] ? rows[0].stock : null;
-  if (current == null) return;
-  await supabaseFetch(`products?id=eq.${id}`, {
-    method: 'PATCH',
-    headers: { Prefer: 'return=minimal' },
-    body: JSON.stringify({ stock: round2(Number(current) + Number(qty)) }),
-  });
+// Restore one reservation using compare-and-swap. A size is required for
+// sized products; never silently credit the aggregate instead of the size.
+async function restoreStock(id, qty, size = null) {
+  id = Number(id);
+  qty = Number(qty);
+  if (!Number.isSafeInteger(id) || id <= 0 || !Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Invalid stock restoration');
+  }
+  const hasSize = size !== null && size !== undefined && size !== '';
+  if (hasSize && (typeof size !== 'string' || !Number.isSafeInteger(qty))) {
+    throw new Error('Invalid size restoration');
+  }
+  if (hasSize) size = size.trim().toUpperCase();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const rows = await supabaseFetch(`products?id=eq.${id}&select=stock,size_inventory`);
+    if (!rows?.length) {
+      if (hasSize) throw new Error('Sized product missing during restoration');
+      return; // preserve legacy behavior for deleted regular products
+    }
+    const row = rows[0];
+    const inventory = row.size_inventory || {};
+    const sized = Object.keys(inventory).length > 0;
+    if (sized || hasSize) {
+      if (!hasSize || !Object.prototype.hasOwnProperty.call(inventory, size)) {
+        throw new Error('Original clothing size no longer available for restoration');
+      }
+      const current = inventory[size];
+      if (!Number.isSafeInteger(current) || current < 0 || !Number.isSafeInteger(current + qty)) {
+        throw new Error('Invalid stored size inventory');
+      }
+      const next = { ...inventory, [size]: current + qty };
+      const stock = Object.values(next).reduce((sum, n) => {
+        if (!Number.isSafeInteger(n) || n < 0) throw new Error('Invalid stored size inventory');
+        return sum + n;
+      }, 0);
+      const changed = await supabaseFetch(
+        `products?id=eq.${id}&size_inventory=eq.${encodeURIComponent(JSON.stringify(inventory))}`, {
+          method: 'PATCH', headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ size_inventory: next, stock }),
+        });
+      if (changed?.length) return;
+    } else {
+      if (row.stock == null) return;
+      const current = Number(row.stock);
+      if (!Number.isFinite(current)) throw new Error('Invalid stored stock');
+      const changed = await supabaseFetch(
+        `products?id=eq.${id}&stock=eq.${current}&size_inventory=eq.${encodeURIComponent(JSON.stringify(inventory))}`, {
+          method: 'PATCH', headers: { Prefer: 'return=representation' },
+          body: JSON.stringify({ stock: round2(current + qty) }),
+        });
+      if (changed?.length) return;
+    }
+  }
+  throw new Error('Inventory restoration conflict; retry required');
 }
 
-// Gives back everything an order had reserved.
+// Legacy lifecycle helper. Retains the existing best-effort contract for
+// regular orders. Sized orders require an order-level atomic, idempotent
+// release operation before activation; do not use this loop for those orders.
 async function restoreOrderStock(items) {
-  for (const item of items || []) {
+  const list = items || [];
+  if (list.some(item => item && item.size != null && item.size !== '')) {
+    throw new Error('Sized order restoration requires the order-level release operation');
+  }
+  for (const item of list) {
     if (item && item.id && item.qty) {
       try {
         await restoreStock(Number(item.id), Number(item.qty));
