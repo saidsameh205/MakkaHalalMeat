@@ -237,12 +237,6 @@ function validateSizeInventory(product) {
     );
   }
 
-  if (product.active !== false) {
-    throw new Error(
-      'Keep sized products inactive until size-aware checkout is deployed'
-    );
-  }
-
   for (const size of keys) {
     if (!Object.prototype.hasOwnProperty.call(prices, size)) {
       const basePrice = Number(product.price);
