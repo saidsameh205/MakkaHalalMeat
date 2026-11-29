@@ -409,7 +409,12 @@ a{color:var(--brand);text-decoration:none;}
         </div>
       </div>
 
-      <!-- PRICING -->
+      <div class="card" id="sizeInventoryCard" style="display:none">
+<div class="card-title">Sizes &amp; Inventory</div>
+<p style="font-size:.82rem;color:var(--muted);margin-bottom:12px">Add custom sizes and whole-unit stock. Existing stock remains unchanged until sizes are assigned. Do not activate sized products until customer checkout supports sizes.</p>
+<div id="sizeRows"></div><button type="button" class="btn-outline" onclick="addSizeRow()">+ Add size</button>
+<p id="sizeTotal" style="margin-top:12px;font-weight:700"></p></div>
+<!-- PRICING -->
       <div class="card">
         <div class="card-title">Pricing & Deals</div>
         <div class="toggle-row">
@@ -1032,6 +1037,7 @@ function refreshCategoryOptions(selected=''){
   const existing=ALL_PRODUCTS.filter(p=>p.department===dept).map(p=>p.category);
   setSelectChoices(document.getElementById('fldCat'),[...TAXONOMY.filter(t=>t.kind==="category"&&t.department===dept).map(t=>t.name),...existing],selected,'Choose category');
   if(!editingProductId)applyCategoryTaxDefault();
+  updateSizeEditor();
 }
 let extraPhotoUrls=[];
 let extraPhotoFiles=[];
@@ -1051,6 +1057,30 @@ function addExtraPhotos(input){
  const files=Array.from(input.files||[]);
  if(extraPhotoUrls.length+extraPhotoFiles.length+files.length>6){showToast('Maximum 6 additional photos','error');input.value='';return}
  extraPhotoFiles.push(...files);input.value='';renderExtraPhotos();
+}
+function isClothing(){return document.getElementById('fldDept').value.trim().toLowerCase()==='clothing';}
+function updateSizeEditor(){
+ const visible=isClothing();document.getElementById('sizeInventoryCard').style.display=visible?'':'none';
+ const rows=[...document.querySelectorAll('#sizeRows .size-row')];
+ const total=rows.reduce((n,r)=>n+(Number(r.children[1].value)||0),0);
+ document.getElementById('sizeTotal').textContent='Total size inventory: '+total;
+ document.getElementById('fldStock').readOnly=visible&&rows.length>0;
+}
+function addSizeRow(size='',stock=0){
+ const row=document.createElement('div');row.className='size-row fld';row.style.cssText='display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px';
+ const label=document.createElement('input');label.placeholder='Size (e.g. M or 54)';label.maxLength=40;label.value=size;label.setAttribute('aria-label','Size');
+ const qty=document.createElement('input');qty.type='number';qty.min='0';qty.step='1';qty.max='1000000';qty.value=stock;qty.setAttribute('aria-label','Stock quantity');qty.oninput=updateSizeEditor;
+ const remove=document.createElement('button');remove.type='button';remove.className='btn-outline';remove.textContent='Remove';remove.onclick=()=>{row.remove();updateSizeEditor()};
+ row.append(label,qty,remove);document.getElementById('sizeRows').append(row);updateSizeEditor();
+}
+function loadSizeRows(inventory){document.getElementById('sizeRows').replaceChildren();Object.entries(inventory||{}).forEach(([s,q])=>addSizeRow(s,q));updateSizeEditor();}
+function readSizeRows(){
+ const result=Object.create(null);if(!isClothing())return result;
+ for(const row of document.querySelectorAll('#sizeRows .size-row')){
+  const s=row.children[0].value.trim().toUpperCase(),raw=row.children[1].value,q=Number(raw);
+  if(!s||s.length>40||['__PROTO__','CONSTRUCTOR','PROTOTYPE'].includes(s)||Object.hasOwn(result,s)||raw===''||!Number.isSafeInteger(q)||q<0||q>1000000)throw new Error('Enter unique sizes and valid whole-number stock quantities.');
+  result[s]=q;
+ }return result;
 }
 /* ─── EDITOR ─── */
 function openEditor(id){
@@ -1079,6 +1109,7 @@ function openEditor(id){
   document.getElementById("fldReduced").checked = !!p.is_reduced;
   document.getElementById("fldReducedPrice").value = p.reduced_price != null ? p.reduced_price : "";
   // Image
+  loadSizeRows(p.size_inventory);
   setImagePreview(p.image || null);
   showEditorView();
 }
@@ -1096,6 +1127,7 @@ function openNewProduct(){
   document.getElementById("fldTaxType").value = "food";
   document.getElementById("fldReduced").checked = false;
   refreshDepartmentOptions();extraPhotoUrls=[];extraPhotoFiles=[];renderExtraPhotos();
+  loadSizeRows({});
   setImagePreview(null);
   showEditorView();
 }
@@ -1224,6 +1256,9 @@ async function saveProduct(){
   txt.textContent = "Saving…";
 
   try{
+    const sizeInventory=readSizeRows();
+    if(Object.keys(sizeInventory).length && (document.getElementById('fldByWeight').checked || document.getElementById('fldUnit').value !== 'each'))throw new Error('Sized clothing must be sold by each, not by weight.');
+    if(Object.keys(sizeInventory).length && document.getElementById('fldActive').checked)throw new Error('Keep sized products inactive until size-aware checkout is deployed.');
     // Upload image if we have a new file
     let imageUrl = currentImageUrl;
     if(currentImageFile){
@@ -1255,6 +1290,7 @@ async function saveProduct(){
       newExtraUrls.push(await uploadImageToSupabase(extraPhotoFiles[i],name,{productId:editingProductId||'new'}));
     }
     const payload = {
+      ...((isClothing() || Object.keys(ALL_PRODUCTS.find(p=>p.id===editingProductId)?.size_inventory || {}).length) ? {size_inventory:sizeInventory} : {}),
       images:[...extraPhotoUrls,...newExtraUrls],
       name,
       price: parseFloat(price),
@@ -1262,7 +1298,7 @@ async function saveProduct(){
       department: document.getElementById("fldDept").value.trim() || null,
       category: document.getElementById("fldCat").value.trim() || null,
       description: document.getElementById("fldDesc").value.trim() || null,
-      stock: document.getElementById("fldStock").value.trim() !== "" ? parseInt(document.getElementById("fldStock").value) : null,
+      stock: Object.keys(sizeInventory).length ? Object.values(sizeInventory).reduce((a,b)=>a+b,0) : (document.getElementById("fldStock").value.trim() !== "" ? parseInt(document.getElementById("fldStock").value) : null),
       sort_order: document.getElementById("fldSort").value.trim() !== "" ? parseInt(document.getElementById("fldSort").value) : null,
       active: document.getElementById("fldActive").checked,
       by_weight: document.getElementById("fldByWeight").checked,
