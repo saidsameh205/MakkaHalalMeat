@@ -1,5 +1,5 @@
 const Stripe = require('stripe');
-const { json, supabaseFetch, restoreStock, round2, FOOD_TAX_RATE, NONFOOD_TAX_RATE, verifySession } = require('./_util');
+const { json, supabaseFetch, restoreStock, round2, FOOD_TAX_RATE, NONFOOD_TAX_RATE, requireCustomer } = require('./_util');
 
 const {getOffers,priceCart}=require('./_promotion-pricing');
 
@@ -156,15 +156,15 @@ exports.handler = async (event) => {
     }
     const substitutionPref = SUBSTITUTION_CHOICES.includes(body.substitution_pref) ? body.substitution_pref : 'call';
 
-    // Optional: if the customer is signed in, link this order to their
-    // account so it shows in their order history. A missing, expired, or
-    // invalid token just means they're checking out as a guest — never
-    // blocks the order.
+    // Guest checkout remains optional. A supplied customer token must pass
+    // full account verification (including deactivation and password reset).
     let customerId = null;
-    const custToken = event.headers['x-customer-token'] || event.headers['X-Customer-Token'];
+    const headers = event.headers || {};
+    const custToken = headers['x-customer-token'] || headers['X-Customer-Token'];
     if (custToken) {
-      const session = verifySession(custToken, 'cust');
-      if (session && !session.expired && session.sid) customerId = session.sid;
+      const auth = await requireCustomer({ ...event, headers: { ...headers, 'x-customer-token': custToken } });
+      if (!auth.ok) return auth.response;
+      customerId = auth.customerId;
     }
 
     // Atomically reserve pickup capacity, enforced server-side with a PostgreSQL advisory lock.
