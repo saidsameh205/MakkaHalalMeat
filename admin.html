@@ -213,6 +213,8 @@ a{color:var(--brand);text-decoration:none;}
 .empty-state svg{margin:0 auto 12px;opacity:.3;}
 .empty-state h3{font-size:.95rem;font-weight:700;color:var(--ink);margin-bottom:4px;}
 .empty-state p{font-size:.82rem;}
+#sizeRows .size-row input{min-width:0;width:100%}
+@media(max-width:480px){#sizeRows .size-row{grid-template-columns:1fr 1fr!important}#sizeRows .size-row input:first-child{grid-column:1/-1}#sizeRows .size-row button{grid-column:1/-1;justify-self:end}}
 </style>
 <style id="makka-universal-upload-css">
 .makka-universal-drop{border:2px dashed #c8a6a6;border-radius:13px;padding:15px;margin:8px 0;background:rgba(192,39,45,.035);text-align:center;cursor:pointer;color:inherit;font-size:13px;line-height:1.5;outline-offset:3px}
@@ -410,9 +412,9 @@ a{color:var(--brand);text-decoration:none;}
       </div>
 
       <div class="card" id="sizeInventoryCard" style="display:none">
-<div class="card-title">Sizes &amp; Inventory</div>
-<p style="font-size:.82rem;color:var(--muted);margin-bottom:12px">Add custom sizes and whole-unit stock. Existing stock remains unchanged until sizes are assigned. Do not activate sized products until customer checkout supports sizes.</p>
-<div id="sizeRows"></div><button type="button" class="btn-outline" onclick="addSizeRow()">+ Add size</button>
+<div class="card-title">Sizes, Pricing &amp; Inventory</div>
+<p style="font-size:.82rem;color:var(--muted);margin-bottom:12px">Add custom sizes, whole-unit stock, and optional individual prices. Leave a size price blank to use the regular product price. Existing stock remains unchanged until sizes are assigned. Do not activate sized products until customer checkout supports sizes.</p>
+<p style="font-size:.76rem;color:var(--muted);margin-bottom:8px">Size · Stock quantity · Price ($, optional)</p><div id="sizeRows"></div><button type="button" class="btn-outline" onclick="addSizeRow()">+ Add size</button>
 <p id="sizeTotal" style="margin-top:12px;font-weight:700"></p></div>
 <!-- PRICING -->
       <div class="card">
@@ -1066,14 +1068,26 @@ function updateSizeEditor(){
  document.getElementById('sizeTotal').textContent='Total size inventory: '+total;
  document.getElementById('fldStock').readOnly=visible&&rows.length>0;
 }
-function addSizeRow(size='',stock=0){
- const row=document.createElement('div');row.className='size-row fld';row.style.cssText='display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px';
- const label=document.createElement('input');label.placeholder='Size (e.g. M or 54)';label.maxLength=40;label.value=size;label.setAttribute('aria-label','Size');
- const qty=document.createElement('input');qty.type='number';qty.min='0';qty.step='1';qty.max='1000000';qty.value=stock;qty.setAttribute('aria-label','Stock quantity');qty.oninput=updateSizeEditor;
+function addSizeRow(size='',stock=0,price=''){
+ const row=document.createElement('div');row.className='size-row fld';row.style.cssText='display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr) auto;gap:8px;margin-bottom:8px';
+ const label=document.createElement('input');label.placeholder='Size (e.g. 52L 32W)';label.maxLength=40;label.value=size;label.setAttribute('aria-label','Size');
+ const qty=document.createElement('input');qty.type='number';qty.min='0';qty.step='1';qty.max='1000000';qty.value=stock;qty.setAttribute('aria-label','Stock quantity');qty.oninput=updateSizeEditor;qty.placeholder='Stock';
+ const sizePrice=document.createElement('input');sizePrice.type='number';sizePrice.min='0.01';sizePrice.max='1000000';sizePrice.step='0.01';sizePrice.placeholder='Price ($)';sizePrice.value=price;sizePrice.setAttribute('aria-label','Size price in dollars (optional)');
  const remove=document.createElement('button');remove.type='button';remove.className='btn-outline';remove.textContent='Remove';remove.onclick=()=>{row.remove();updateSizeEditor()};
- row.append(label,qty,remove);document.getElementById('sizeRows').append(row);updateSizeEditor();
+ row.append(label,qty,sizePrice,remove);document.getElementById('sizeRows').append(row);updateSizeEditor();
 }
-function loadSizeRows(inventory){document.getElementById('sizeRows').replaceChildren();Object.entries(inventory||{}).forEach(([s,q])=>addSizeRow(s,q));updateSizeEditor();}
+function loadSizeRows(inventory,prices={}){document.getElementById('sizeRows').replaceChildren();Object.entries(inventory||{}).forEach(([s,q])=>addSizeRow(s,q,prices?.[s]??''));updateSizeEditor();}
+function readSizePrices(inventory){
+ const result=Object.create(null);if(!isClothing())return result;
+ for(const row of document.querySelectorAll('#sizeRows .size-row')){
+  const size=row.children[0].value.trim().toUpperCase(), input=row.children[2], raw=input.value.trim();
+  if(input.validity.badInput)throw new Error('Enter a valid size price.');
+  if(raw==='')continue;
+  const price=Number(raw), cents=Math.round(price*100);
+  if(!Object.hasOwn(inventory,size)||!Number.isFinite(price)||price<=0||price>1000000||Math.abs(price*100-cents)>0.000001)throw new Error('Enter a valid price with up to two decimal places for '+size+'.');
+  result[size]=cents/100;
+ }return result;
+}
 function readSizeRows(){
  const result=Object.create(null);if(!isClothing())return result;
  for(const row of document.querySelectorAll('#sizeRows .size-row')){
@@ -1109,7 +1123,7 @@ function openEditor(id){
   document.getElementById("fldReduced").checked = !!p.is_reduced;
   document.getElementById("fldReducedPrice").value = p.reduced_price != null ? p.reduced_price : "";
   // Image
-  loadSizeRows(p.size_inventory);
+  loadSizeRows(p.size_inventory,p.size_prices);
   setImagePreview(p.image || null);
   showEditorView();
 }
@@ -1257,6 +1271,7 @@ async function saveProduct(){
 
   try{
     const sizeInventory=readSizeRows();
+    const sizePrices=readSizePrices(sizeInventory);
     if(Object.keys(sizeInventory).length && (document.getElementById('fldByWeight').checked || document.getElementById('fldUnit').value !== 'each'))throw new Error('Sized clothing must be sold by each, not by weight.');
     if(Object.keys(sizeInventory).length && document.getElementById('fldActive').checked)throw new Error('Keep sized products inactive until size-aware checkout is deployed.');
     // Upload image if we have a new file
@@ -1290,7 +1305,7 @@ async function saveProduct(){
       newExtraUrls.push(await uploadImageToSupabase(extraPhotoFiles[i],name,{productId:editingProductId||'new'}));
     }
     const payload = {
-      ...((isClothing() || Object.keys(ALL_PRODUCTS.find(p=>p.id===editingProductId)?.size_inventory || {}).length) ? {size_inventory:sizeInventory} : {}),
+      ...((isClothing() || Object.keys(ALL_PRODUCTS.find(p=>p.id===editingProductId)?.size_inventory || {}).length) ? {size_inventory:sizeInventory,size_prices:sizePrices} : {}),
       images:[...extraPhotoUrls,...newExtraUrls],
       name,
       price: parseFloat(price),
