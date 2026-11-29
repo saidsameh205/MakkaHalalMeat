@@ -36,21 +36,32 @@ function allowAI(event){const now=Date.now();for(const [k,v] of usage)if(v.until
 // Match each ingredient separately; never use a broad department as a match.
 const tokens = text => normalize(text).replace(/[^\p{L}\p{N} ]/gu,' ').split(/\s+/).filter(Boolean).map(w=>w.length>3&&w.endsWith('s')?w.slice(0,-1):w);
 function ingredientMatch(rows, ingredient, used){
+ const label=normalize(ingredient.name);
  const aliases=[ingredient.name,...(Array.isArray(ingredient.search)?ingredient.search:[])].filter(v=>typeof v==='string');
+ // Recognize common recipe wording and actual butcher cut naming.
+ const meat=label.match(/\b(lamb|goat|beef|chicken|camel)\b/);
+ const meatIngredient=meat&&!/\b(stock|broth|bouillon|seasoning|spice|powder|cube|sauce|marinade)\b/.test(label);
+ if(meatIngredient && /\b(shoulder|leg|meat|bone.in|boneless|pieces|chunks|whole|cut)\b/.test(label)){
+   for(const cut of ['shoulder','leg','stew','bone in','boneless'])aliases.push(meat[1]+' '+cut);
+ }
+ if(/\bbasmati\b/.test(label))aliases.push('basmati rice','basmati');
+ if(/\bcardamom\b/.test(label))aliases.push('cardamom','elaichi');
+ if(/\bcumin\b/.test(label))aliases.push('cumin','jeera');
+ if(/\bturmeric\b/.test(label))aliases.push('turmeric','haldi');
  const ranked=[];
  for(const p of rows){
-  if(!available(p)||used.has(String(p.id)))continue;
-  const name=tokens(p.name), category=tokens(p.category);
-  let score=0;
-  for(const alias of aliases){
-   const words=tokens(alias).filter(w=>!STOP.has(w));
-   if(!words.length)continue;
-   if(words.every(w=>name.includes(w)))score=Math.max(score,100+words.length*10-name.length*.1);
-   // Do not match a generic category instead of the actual ingredient.
-  }
-  if(score>0)ranked.push({p,score});
+   if(!available(p)||Number(p.stock)<1||!(Number(p.price)>0)||used.has(String(p.id)))continue;
+   const name=tokens(p.name), dep=normalize(p.department);
+   if(meatIngredient && (dep!=='meat'||!name.includes(meat[1])||/\b(stock|broth|bouillon|seasoning|spice|powder|sauce|flavor)\b/.test(normalize(p.name))))continue;
+   let score=0;
+   for(const alias of aliases){
+     const words=tokens(alias).filter(w=>!STOP.has(w)&&!['fresh','whole','ground','dried','optional','chopped','sliced','crushed','to','taste'].includes(w));
+     if(!words.length)continue;
+     if(words.every(w=>name.includes(w)))score=Math.max(score,100+words.length*10-name.length*.1);
+   }
+   if(score>0)ranked.push({p,score});
  }
- ranked.sort((a,b)=>b.score-a.score);return ranked[0]?.p;
+ ranked.sort((a,b)=>b.score-a.score||Number(a.p.price)-Number(b.p.price));return ranked[0]?.p;
 }
 function recipeResult(plan,rows,partial=false,source='ai'){
  const ingredients=Array.isArray(plan.ingredients)?plan.ingredients.filter(i=>i&&typeof i.name==='string'&&i.name.trim()):[];
@@ -64,7 +75,9 @@ function recipeResult(plan,rows,partial=false,source='ai'){
  const lines=[];
  if(ingredients.length)lines.push('Ingredients for this part:\n'+ingredients.map(i=>'• '+i.name+(i.quantity?' — '+i.quantity:'')).join('\n'));
  lines.push(String(plan.answer||'Here is your meal plan!'));
- if(matched.length)lines.push('Shopping cards below are matching catalog items. Adjust package quantities and meat weights before adding to cart.');
+ if(matched.length)lines.push(`${matched.length} matching shopping card(s) below. Adjust package quantities and meat weights before adding to cart.`);
+ else if(ingredients.length)lines.push('No purchasable catalog matches were found for this list. I will not show unrelated products.');
+ console.info('ask-makka recipe match', JSON.stringify({catalogCount:rows.length,ingredientCount:ingredients.length,matchedCount:products.length}));
  if(missing.length)lines.push('No confident in-stock catalog match for:\n'+missing.map(i=>'• '+i).join('\n'));
  if(partial||plan.complete!==true)lines.push('This recipe is not complete yet. Ask “Continue recipe” for the next part.');
  return result(lines.join('\n\n'),products,partial||plan.complete!==true?['Continue recipe','Find a product']:['Find all recipe products','Something different'],source);
