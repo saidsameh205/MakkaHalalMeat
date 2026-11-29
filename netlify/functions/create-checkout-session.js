@@ -3,6 +3,10 @@ const { json, supabaseFetch, restoreStock, round2, FOOD_TAX_RATE, NONFOOD_TAX_RA
 
 const {getOffers,priceCart}=require('./_promotion-pricing');
 
+// Release only after size-aware expiry, cancellation and refund restoration are deployed.
+const SIZED_CHECKOUT_ENABLED = false;
+const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
+
 const SUBSTITUTION_CHOICES = ['substitute', 'call', 'skip'];
 
 // Shared by this function and validate-promo.js so the checkout screen's
@@ -46,43 +50,58 @@ exports.handler = async (event) => {
     if (!items.length) throw new Error('Your cart is empty');
 
     const ids = items.map((i) => Number(i.id)).filter(Number.isFinite);
-    const qs = `products?id=in.(${ids.join(',')})&select=id,name,price,unit,image,emoji,active,stock,is_food,department,category,sale_price,is_reduced,reduced_price`;
+    const qs = `products?id=in.(${ids.join(',')})&select=id,name,price,unit,image,emoji,active,stock,is_food,department,category,sale_price,is_reduced,reduced_price,size_inventory,size_prices`;
     const catalog = await supabaseFetch(qs);
     const byId = Object.fromEntries(catalog.map((p) => [p.id, p]));
 
     let subtotal = 0, foodSubtotal = 0, nonfoodSubtotal = 0;
     const lineDescriptions = [];
     const orderItems = []; // what we store on the order: a snapshot, so later price/name edits never rewrite history
-    const toReserve = [];
+    const toReserve = new Map();
+    const sizedLines = [];
     const pricingLines=[];
 
     for (const item of items) {
       const p = byId[Number(item.id)];
-      const qty = Math.max(0.25, Math.min(50, Number(item.qty) || 1));
-      if (!p || !p.active || p.price == null) continue; // skip unknown/priceless items rather than trusting the client
-      if (p.stock != null && qty > p.stock) {
-        throw new Error(`Only ${p.stock} of "${p.name}" left in stock — please adjust your cart.`);
+      if (!p || !p.active) throw new Error('A product in your cart is no longer available.');
+      const inventory = p.size_inventory || {};
+      const sized = Object.keys(inventory).length > 0;
+      const qty = sized ? Number(item.qty) : Math.max(0.25, Math.min(50, Number(item.qty) || 1));
+      let size = null;
+      let unitPrice = Number(p.price);
+      if (sized) {
+        if (!SIZED_CHECKOUT_ENABLED) throw new Error('Sized clothing checkout is not available yet.');
+        if (String(p.department || '').trim().toLowerCase() !== 'clothing' || p.unit !== 'each') throw new Error('Invalid sized product');
+        size = typeof item.size === 'string' ? item.size.trim().toUpperCase() : '';
+        if (!size || !own(inventory,size)) throw new Error(`Select a valid size for ${p.name}`);
+        if (!Number.isSafeInteger(qty) || qty < 1 || qty > 50) throw new Error(`Invalid quantity for ${p.name}`);
+        unitPrice = Number(own(p.size_prices,size) ? p.size_prices[size] : p.price);
+      } else if (item.size != null && item.size !== '') {
+        throw new Error('This product does not have the selected size.');
       }
+      if (!Number.isFinite(unitPrice) || unitPrice <= 0) throw new Error(`Invalid price for ${p.name}`);
       const weighted = /\/lb/i.test(String(p.unit || ''));
       const minWeight = /goat/i.test(String(p.name || '')) ? 0.25 : 1;
       if (weighted && (qty < minWeight || (/goat/i.test(String(p.name || '')) && Math.abs(qty * 4 - Math.round(qty * 4)) > 0.00001))) {
         throw new Error(`Invalid weight for ${p.name}`);
       }
       const instructions = weighted && typeof item.instructions === 'string' ? item.instructions.trim().slice(0, 300) : '';
-      const lineTotal = p.price * qty;
-      pricingLines.push({...p,qty});
+      const lineTotal = round2(unitPrice * qty);
+      if (sized) sizedLines.push({index:orderItems.length, amount:lineTotal});
+      else pricingLines.push({...p,qty,orderIndex:orderItems.length});
       // is_food defaults to true (most of this catalog is food) when a product
       // predates the column or was never explicitly set either way.
-      const isFood = p.is_food !== false;
+      const isFood = !sized && p.is_food !== false;
       const taxRate = isFood ? FOOD_TAX_RATE : NONFOOD_TAX_RATE;
       subtotal += lineTotal;
       if (isFood) foodSubtotal += lineTotal; else nonfoodSubtotal += lineTotal;
-      lineDescriptions.push(`${qty} x ${p.name}`);
+      lineDescriptions.push(`${qty} x ${p.name}${sized ? ` (Size: ${size})` : ''}`);
       orderItems.push({
         id: p.id,
         qty,
         name: p.name,
-        price: p.price,
+        price: unitPrice,
+        ...(sized ? {size} : {}),
         unit: p.unit || '',
         image: p.image || '',
         emoji: p.emoji || '',
@@ -90,14 +109,23 @@ exports.handler = async (event) => {
         instructions,
         tax_rate: taxRate, // snapshotted so a later category change never rewrites this order's tax
       });
-      if (p.stock != null) toReserve.push({ id: p.id, qty, currentStock: p.stock });
+      if (sized || p.stock != null) {
+        let r = toReserve.get(p.id);
+        if (!r) {r={id:p.id,qty:0,currentStock:p.stock,product:p,sizes:Object.create(null),sized};toReserve.set(p.id,r);}
+        r.qty += qty;
+        if (sized) {
+          r.sizes[size]=(r.sizes[size]||0)+qty;
+          if (r.sizes[size] > Number(inventory[size])) throw new Error(`Not enough stock for ${p.name}, size ${size}`);
+        } else if (r.qty > Number(p.stock)) throw new Error(`Only ${p.stock} of ${p.name} left in stock.`);
+      }
     }
     if (subtotal <= 0) throw new Error('No valid priced items in cart');
     subtotal = round2(subtotal);
 
     // Server-authoritative best offer PER ITEM: department/sale OR promo code, never stacked.
     const rawCode=String(body.promo_code||body.promoCode||'').trim().slice(0,50);
-    const priced=priceCart(pricingLines,await getOffers(rawCode),rawCode);
+    // Sized products currently use their explicit price with no promotions.
+    const priced=pricingLines.length ? priceCart(pricingLines,await getOffers(rawCode),rawCode) : {code:null,discount:0,subtotal:0,lines:[]};
     const discountCode=priced.code;
     const discountAmount=priced.discount;
     subtotal=priced.subtotal;
@@ -106,10 +134,18 @@ exports.handler = async (event) => {
       const amount=round2(l.netCents/100);
       if(l.is_food!==false)foodSubtotal=round2(foodSubtotal+amount);
       else nonfoodSubtotal=round2(nonfoodSubtotal+amount);
-      orderItems[i].discount_amount=round2(l.savingCents/100);
-      orderItems[i].discount_source=l.source;
-      orderItems[i].final_line_total=amount;
+      const line=orderItems[pricingLines[i].orderIndex];
+      line.discount_amount=round2(l.savingCents/100);
+      line.discount_source=l.source;
+      line.final_line_total=amount;
     });
+    for (const l of sizedLines) {
+      subtotal=round2(subtotal+l.amount);
+      nonfoodSubtotal=round2(nonfoodSubtotal+l.amount);
+      orderItems[l.index].discount_amount=0;
+      orderItems[l.index].discount_source=null;
+      orderItems[l.index].final_line_total=l.amount;
+    }
 
     // Optional pickup time the customer asked for (blank = as soon as possible).
     let requestedPickup = null;
@@ -142,7 +178,17 @@ exports.handler = async (event) => {
     // Reserve stock one item at a time with an optimistic-concurrency check:
     // the update only applies if stock still matches what we just read, so a
     // simultaneous purchase can't oversell the same item.
-    for (const r of toReserve) {
+    for (const r of toReserve.values()) {
+      if (r.sized) {
+        const old=r.product.size_inventory;
+        const next={...old};
+        for(const [size,qty] of Object.entries(r.sizes)) next[size]-=qty;
+        const query=`products?id=eq.${r.id}&active=eq.true&size_inventory=eq.${encodeURIComponent(JSON.stringify(old))}&size_prices=eq.${encodeURIComponent(JSON.stringify(r.product.size_prices||{}))}` + (r.product.price==null?'&price=is.null':`&price=eq.${r.product.price}`);
+        const rows=await supabaseFetch(query,{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({size_inventory:next,stock:Object.values(next).reduce((a,b)=>a+Number(b),0)})});
+        if(!rows||!rows.length) throw new Error('Clothing price or inventory changed. Refresh and try again.');
+        reserved.push(r);
+        continue;
+      }
       const rows = await supabaseFetch(`products?id=eq.${r.id}&stock=eq.${r.currentStock}`, {
         method: 'PATCH',
         headers: { Prefer: 'return=representation' },
@@ -215,7 +261,8 @@ exports.handler = async (event) => {
     // Give back any inventory we already reserved for this failed attempt.
     for (const r of reserved) {
       try {
-        await restoreStock(r.id, r.qty);
+        if (r.sized) await restoreSizedReservation(r);
+        else await restoreStock(r.id, r.qty);
       } catch (e2) {
         console.error('create-checkout-session rollback failed', r, e2);
       }
@@ -223,3 +270,21 @@ exports.handler = async (event) => {
     return json(500, { error: err.message || 'Unable to start payment' });
   }
 };
+
+// Rollback for failed checkout creation only. Order lifecycle restoration must
+// be implemented separately and be idempotent before enabling sized checkout.
+async function restoreSizedReservation(r) {
+  for(let attempt=0;attempt<5;attempt++) {
+    const rows=await supabaseFetch(`products?id=eq.${r.id}&select=size_inventory`);
+    if(!rows?.length) throw new Error('Product missing during stock restoration');
+    const old=rows[0].size_inventory||{};
+    const next={...old};
+    for(const [size,qty] of Object.entries(r.sizes)) {
+      if(!own(old,size)) throw new Error('Size removed during stock restoration');
+      next[size]=Number(old[size])+qty;
+    }
+    const changed=await supabaseFetch(`products?id=eq.${r.id}&size_inventory=eq.${encodeURIComponent(JSON.stringify(old))}`,{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({size_inventory:next,stock:Object.values(next).reduce((a,b)=>a+Number(b),0)})});
+    if(changed?.length) return;
+  }
+  throw new Error('Size stock restoration conflict');
+}
