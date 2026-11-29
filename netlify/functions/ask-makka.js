@@ -4,7 +4,7 @@ const PHONE = '404-297-0008';
 const ADDRESS = '431 N Indian Creek Dr, Clarkston, GA 30021';
 const HOURS = 'Tuesday–Sunday, 11 AM–6:30 PM. Meat counter closes at 6 PM. Closed Monday.';
 const MAX_PRODUCTS = 5;
-const STOP = new Set('a an and are can could do for from have how i in is it me my of on or our please show some tell the to want what with you your need make give find sell got any much does'.split(' '));
+const STOP = new Set('all products product items item store shop this that these those them form please okay ok find a an and are can could do for from have how i in is it me my of on or our please show some tell the to want what with you your need make give find sell got any much does'.split(' '));
 const SYNONYMS = {biryani:['basmati','rice','seasoning','chicken','lamb'],kabsa:['basmati','rice','seasoning','chicken','lamb'],mandi:['basmati','rice','seasoning','chicken','lamb'],bbq:['barbecue','grill','beef','chicken','lamb'],candy:['sweet','sweets','chocolate'],sweets:['candy','chocolate'],spices:['spice','seasoning'],seasoning:['spice','spices']};
 const pick = a => a[Math.floor(Math.random()*a.length)];
 const normalize = t => String(t||'').toLowerCase().replace(/[’‘]/g,"'").trim();
@@ -46,13 +46,13 @@ function ingredientMatch(rows, ingredient, used){
    const words=tokens(alias).filter(w=>!STOP.has(w));
    if(!words.length)continue;
    if(words.every(w=>name.includes(w)))score=Math.max(score,100+words.length*10-name.length*.1);
-   else if(words.every(w=>category.includes(w)))score=Math.max(score,40+words.length);
+   // Do not match a generic category instead of the actual ingredient.
   }
   if(score>0)ranked.push({p,score});
  }
  ranked.sort((a,b)=>b.score-a.score);return ranked[0]?.p;
 }
-function recipeResult(plan,rows,partial=false){
+function recipeResult(plan,rows,partial=false,source='ai'){
  const ingredients=Array.isArray(plan.ingredients)?plan.ingredients.filter(i=>i&&typeof i.name==='string'&&i.name.trim()):[];
  const used=new Set(), products=[], matched=[], missing=[];
  for(const i of ingredients){
@@ -61,13 +61,44 @@ function recipeResult(plan,rows,partial=false){
   if(p){used.add(String(p.id));products.push(p);matched.push(label);}
   else missing.push(label);
  }
- const lines=[String(plan.answer||'Here is your meal plan!')];
+ const lines=[];
  if(ingredients.length)lines.push('Ingredients for this part:\n'+ingredients.map(i=>'• '+i.name+(i.quantity?' — '+i.quantity:'')).join('\n'));
+ lines.push(String(plan.answer||'Here is your meal plan!'));
  if(matched.length)lines.push('Shopping cards below are matching catalog items. Adjust package quantities and meat weights before adding to cart.');
  if(missing.length)lines.push('No confident in-stock catalog match for:\n'+missing.map(i=>'• '+i).join('\n'));
  if(partial||plan.complete!==true)lines.push('This recipe is not complete yet. Ask “Continue recipe” for the next part.');
- return result(lines.join('\n\n'),products,partial||plan.complete!==true?['Continue recipe','Find a product']:['Find a product','Something different'],'ai');
+ return result(lines.join('\n\n'),products,partial||plan.complete!==true?['Continue recipe','Find a product']:['Find all recipe products','Something different'],source);
 }
+
+// Both clients send prior chat messages. Preserve the latest recipe list in
+// readable text so shopping follow-ups need no additional AI request.
+function fullRecipeHistory(h, question) {
+ const list=(Array.isArray(h)?h:[]).filter(m=>m&&['user','assistant'].includes(m.role)&&typeof m.content==='string').slice(-6).map(m=>({role:m.role,content:m.content.slice(0,24000)}));
+ // Website includes the current question in history; native app does not.
+ if(list.length && list[list.length-1].role==='user' && normalize(list[list.length-1].content)===normalize(question))list.pop();
+ return list;
+}
+function previousIngredients(history){
+ for(let n=history.length-1;n>=0;n--){
+  const m=history[n]; if(m.role!=='assistant')continue;
+  const marker='Ingredients for this part:\n';
+  const start=m.content.indexOf(marker); if(start<0)continue;
+  const block=m.content.slice(start+marker.length).split(/\n\s*\n/)[0];
+  const ingredients=block.split('\n').filter(line=>/^\s*•\s+/.test(line)).map(line=>{
+   const [name,...quantity]=line.replace(/^\s*•\s+/,'').split(' — ');
+   return {name:name.trim(),quantity:quantity.join(' — ').trim(),search:[]};
+  }).filter(i=>i.name);
+  if(ingredients.length)return {ingredients,complete:!m.content.includes('This recipe is not complete yet.')};
+ }
+ return null;
+}
+function wantsRecipeProducts(q){
+ return /\b(find|show|list|get|buy|purchase|shop|add|have|sell|available|carry|need)\b/.test(q) && /\b(all|everything|ingredients?|shopping list|those|these|them)\b/.test(q) && !/\b(without|instead|substitut\w*|already have|different|cheaper|new|another|continue|more|change|remove|exclude|except)\b/.test(q) && !/\b(recipe for|how (to|do|can) (make|cook|prepare)|for \d+ (people|servings))\b/.test(q);
+}
+function recentRecipeContext(history){
+ return history.some(m=>/\b(recipe|ingredients?|cook|cooking|mandi|kabsa|biryani|meal plan|dinner|lunch|breakfast)\b/i.test(m.content));
+}
+
 function isRecipe(question,history){
  const q=normalize(question);
  return /\b(recipe|ingredients?|cook|cooking|prepare|meal plan|shopping list|mandi|kabsa|biryani|curry|dinner|lunch|breakfast|grill|servings?|feed|make)\b/.test(q)||(/\b(continue|instead|already have|without|people|serves|substitute|more|different)\b/.test(q)&&history.some(m=>/recipe|ingredients|cook|mandi|kabsa|biryani|meal/i.test(m.content)));
@@ -85,7 +116,7 @@ exports.handler=async event=>{
  if(event.httpMethod!=='POST')return json(405,{error:'Method not allowed'});
  let body;try{body=JSON.parse(event.body||'{}');}catch{return json(400,{error:'Invalid request'});}
  if(!body||typeof body.message!=='string')return json(400,{error:'Please enter a question.'});
- const question=body.message.trim().slice(0,500), x=normalize(question), history=cleanHistory(body.history);
+ const question=body.message.trim().slice(0,500), x=normalize(question), recipeHistory=fullRecipeHistory(body.history,question), history=cleanHistory(recipeHistory);
  if(!question)return json(400,{error:'Please enter a question.'});
  try{
  if(/^(salam|ass?alamu? alaykum|as-salamu alaykum|السلام عليكم)[!. ]*$/i.test(x))return result('Wa alaykum assalam! 😊 Welcome to Makka. What can I help you with today?',[],home);
@@ -100,12 +131,19 @@ exports.handler=async event=>{
  if(x==='find a product')return result('Absolutely! Tell me the name of the product you’re looking for.',[],['Chicken','Beef','Rice','Seasoning']);
  if(/^(where is my order|track my order|order status|cancel my order|i want a refund|order issue)[?!. ]*$/.test(x))return result('I can help you get to the right place. Open your account to check your order, or contact our team. I haven’t changed or refunded any order.',[],['Contact store'],'local','order_support');
  const moods={'curry night':'Suggest a complete halal curry meal for four with ingredients and instructions','something to grill':'Suggest a complete halal grilled meal for four with ingredients and instructions','quick and easy':'Suggest a complete quick halal dinner for four with ingredients and instructions','something lighter':'Suggest a complete lighter halal meal for four with ingredients and instructions'};
- if(moods[x]||isRecipe(question,history)){
+ const shoppingFollowup=wantsRecipeProducts(x)&&recentRecipeContext(recipeHistory);
+ const explicitList=/^(find all recipe products|show all recipe products|shop this recipe)[?!. ]*$/.test(x);
+ if(shoppingFollowup||explicitList){
+  const plan=previousIngredients(recipeHistory);
+  if(plan)return recipeResult({...plan,answer:'Absolutely! Here are the ingredients from our last recipe, matched against our current catalog. Adjust the quantities before adding them to your cart.'},await catalog(),false,'local');
+  if(!recentRecipeContext(recipeHistory))return result('Which meal are you making? Tell me the recipe name and I’ll help find the ingredients.',[],home);
+ }
+ if(moods[x]||shoppingFollowup||isRecipe(question,recipeHistory)){
   if(!process.env.OPENAI_API_KEY)return result('My recipe assistant is temporarily unavailable, but I can still help you shop.',[],home);
   if(!allowAI(event))return result('I’ve reached my AI chat limit for now. I can still help with product searches and store information.',[],home);
-  const recipeHistory=(Array.isArray(body.history)?body.history:[]).filter(m=>m&&['user','assistant'].includes(m.role)&&typeof m.content==='string').slice(-6).map(m=>({role:m.role,content:m.content.slice(0,8000)}));
-  return await recipeAI(moods[x]||question,recipeHistory,await catalog());
+  return await recipeAI(moods[x]||(shoppingFollowup?'Using the most recent recipe discussed in the conversation, list every ingredient needed for that exact meal and serving size. Do not change the dish. Customer request: '+question:question),recipeHistory,await catalog());
  }
+ if(wantsRecipeProducts(x)&&/\b(all|everything)\b/.test(x)&&/\b(products?|items?)\b/.test(x))return result('Are you looking for ingredients for a meal, or would you like to browse a department? Tell me what you need!',[],['Find a product',"I'm hungry"]);
  // Only direct searches bypass AI; open-ended questions retain conversation context.
  const lookup=/^(do you (have|sell|carry)|have you got|how much is|find|show me)\s+(.+?)[?!.]*$/.exec(x);
  const simple=/^[\p{L}\p{N} -]{3,45}$/u.test(x)&&x.split(/\s+/).length<=3&&!/\b(why|what|how|can|should|help|different|more|another|recipe|order|refund|missing)\b/.test(x);
