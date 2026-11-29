@@ -111,6 +111,20 @@ exports.handler = async (event) => {
   }
 };
 
+function normalizeSize(rawSize) {
+  const size = String(rawSize).trim().toUpperCase();
+
+  if (
+    !size ||
+    size.length > 40 ||
+    ['__PROTO__', 'CONSTRUCTOR', 'PROTOTYPE'].includes(size)
+  ) {
+    throw new Error('Invalid clothing size');
+  }
+
+  return size;
+}
+
 function sanitizeSizeInventory(value) {
   if (
     !value ||
@@ -127,17 +141,8 @@ function sanitizeSizeInventory(value) {
     throw new Error('Maximum 100 sizes per product');
   }
 
-  for (const [rawSize, rawStock] of entries) {
-    const size = rawSize.trim().toUpperCase();
-    const stock = rawStock;
-
-    if (
-      !size ||
-      size.length > 40 ||
-      ['__PROTO__', 'CONSTRUCTOR', 'PROTOTYPE'].includes(size)
-    ) {
-      throw new Error('Invalid clothing size');
-    }
+  for (const [rawSize, stock] of entries) {
+    const size = normalizeSize(rawSize);
 
     if (Object.prototype.hasOwnProperty.call(result, size)) {
       throw new Error('Duplicate clothing size');
@@ -157,9 +162,62 @@ function sanitizeSizeInventory(value) {
   return result;
 }
 
+function sanitizeSizePrices(value) {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Array.isArray(value)
+  ) {
+    throw new Error('Invalid size prices');
+  }
+
+  const result = Object.create(null);
+  const entries = Object.entries(value);
+
+  if (entries.length > 100) {
+    throw new Error('Maximum 100 size prices per product');
+  }
+
+  for (const [rawSize, rawPrice] of entries) {
+    const size = normalizeSize(rawSize);
+
+    if (Object.prototype.hasOwnProperty.call(result, size)) {
+      throw new Error('Duplicate clothing size price');
+    }
+
+    if (
+      typeof rawPrice !== 'number' ||
+      !Number.isFinite(rawPrice) ||
+      rawPrice < 0.01 ||
+      rawPrice > 1000000
+    ) {
+      throw new Error('Invalid price for size ' + size);
+    }
+
+    result[size] = Math.round(rawPrice * 100) / 100;
+  }
+
+  return result;
+}
+
 function validateSizeInventory(product) {
-  const sizes = product.size_inventory || {};
+  const sizes = sanitizeSizeInventory(
+    product.size_inventory ?? {}
+  );
+
+  const prices = sanitizeSizePrices(
+    product.size_prices ?? {}
+  );
+
   const keys = Object.keys(sizes);
+
+  for (const size of Object.keys(prices)) {
+    if (!Object.prototype.hasOwnProperty.call(sizes, size)) {
+      throw new Error(
+        'Price assigned to unknown size: ' + size
+      );
+    }
+  }
 
   if (!keys.length) return;
 
@@ -183,6 +241,22 @@ function validateSizeInventory(product) {
     throw new Error(
       'Keep sized products inactive until size-aware checkout is deployed'
     );
+  }
+
+  for (const size of keys) {
+    if (!Object.prototype.hasOwnProperty.call(prices, size)) {
+      const basePrice = Number(product.price);
+
+      if (
+        !Number.isFinite(basePrice) ||
+        basePrice < 0.01 ||
+        basePrice > 1000000
+      ) {
+        throw new Error(
+          'Enter a valid default price for size ' + size
+        );
+      }
+    }
   }
 
   product.stock = Object.values(sizes).reduce(
@@ -262,6 +336,12 @@ function sanitizeProduct(b) {
   if (b.size_inventory !== undefined) {
     out.size_inventory = sanitizeSizeInventory(
       b.size_inventory
+    );
+  }
+
+  if (b.size_prices !== undefined) {
+    out.size_prices = sanitizeSizePrices(
+      b.size_prices
     );
   }
 
