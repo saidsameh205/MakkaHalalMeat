@@ -2431,7 +2431,13 @@ const notExpired = makkaPromotionValid(cd.expires_at);
     return deptMatch && catMatch && notExpired;
   }) || null;
 }
+function clothingSizes(p){return String(p.department||'').trim().toLowerCase()==='clothing' && p.size_inventory && typeof p.size_inventory==='object' ? Object.keys(p.size_inventory):[];}
+function sizePrice(p,size){const raw=Object.prototype.hasOwnProperty.call(p.size_prices||{},size)?p.size_prices[size]:p.price;const n=Number(raw);return Number.isFinite(n)&&n>0?n:null;}
+function sizeLimit(p,size){return Math.max(0,Math.min(50,Math.floor(Number(p.size_inventory?.[size])||0)));}
+function sizeKey(id,size){return JSON.stringify([Number(id),size]);}
+function sizeRange(p){const prices=clothingSizes(p).filter(s=>sizeLimit(p,s)>0).map(s=>sizePrice(p,s)).filter(x=>x!==null);return prices.length?'$'+Math.min(...prices).toFixed(2)+(Math.max(...prices)!==Math.min(...prices)?' – $'+Math.max(...prices).toFixed(2):''):'Unavailable';}
 function effectivePrice(p){
+  if(p._selectedSize!==undefined)return p.price;
   if(p.sale_price != null && Number(p.sale_price) < Number(p.price)) return Number(p.sale_price);
   const cd = getCatDiscount(p);
   if(cd) return Math.round(Number(p.price) * (1 - cd.percent_off/100) * 100) / 100;
@@ -2457,7 +2463,7 @@ function cardHtml(p){
   const hasDiscount = hasSale || !!catDisc || hasReduced;
   const displayPrice = hasSale ? Number(p.sale_price) : catDisc ? effectivePrice(p) : hasReduced ? Number(p.reduced_price) : Number(p.price);
   const priceClass = hasSale ? 'sale' : catDisc ? 'sale' : hasReduced ? 'reduced' : '';
-  const priceHtml = p.price!=null
+  const priceHtml = clothingSizes(p).length ? `<span class="p-card-price">${sizeRange(p)}</span>` : p.price!=null
     ? hasDiscount
       ? `<span class="p-card-price ${priceClass}">$${displayPrice.toFixed(2)} <small>${escapeHtml(p.unit||"")}</small></span><span class="p-card-orig">$${Number(p.price).toFixed(2)}</span>`
       : `<span class="p-card-price">$${Number(p.price).toFixed(2)} <small>${escapeHtml(p.unit||"")}</small></span>`
@@ -2475,8 +2481,9 @@ function cardHtml(p){
         : `<button class="add-btn" onclick="event.stopPropagation();bumpAdd(this,${p.id})">+</button>`;
     }
   }
+  if(clothingSizes(p).length)ctrl=`<button class="add-btn" aria-label="Choose size" onclick="event.stopPropagation();openProductDetail(${p.id})">+</button>`;
   const fav = FAVORITES[p.id]?"❤️":"🤍";
-  const saleBadge = hasSale ? `<span class="p-sale-badge">Sale</span>`
+  const saleBadge = clothingSizes(p).length ? "" : hasSale ? `<span class="p-sale-badge">Sale</span>`
     : catDisc ? `<span class="p-sale-badge">${catDisc.percent_off}% Off</span>`
     : hasReduced ? `<span class="p-reduced-badge">Reduced Price</span>` : "";
   return `<div class="p-card" data-pid="${p.id}" role="button" tabindex="0" aria-label="View ${escapeAttr(p.name)} details" onclick="if(!event.target.closest('button, .stepper'))openProductDetail(${p.id})" onkeydown="if(event.target===this&&(event.key==='Enter'||event.key===' ')){event.preventDefault();openProductDetail(${p.id})}">
@@ -2492,13 +2499,16 @@ function cardHtml(p){
 
 
 let detailProductId=null;
+let detailSize=null;
 let detailSelectedQty=1;
 let detailScrollY=0;
 function openProductDetail(id){
   const p=PRODUCTS.find(x=>Number(x.id)===Number(id));if(!p)return;
   detailScrollY=window.scrollY||document.body.scrollTop||0;
   detailProductId=Number(id);
+  detailSize=null;
   detailSelectedQty=isWeighted(p)?Math.max(meatMin(p),Number(CART[id])||meatMin(p)):Math.max(1,Number(CART[id])||1);
+  if(clothingSizes(p).length)detailSelectedQty=1;
   renderProductDetail();
   const overlay=document.getElementById('productDetailOverlay');overlay.classList.add('open');overlay.scrollTop=0;
   document.body.style.overflow='hidden';
@@ -2507,26 +2517,31 @@ function renderProductDetail(){
   const p=PRODUCTS.find(x=>Number(x.id)===detailProductId);if(!p)return;
   const photos=[...new Set([p.image,...(Array.isArray(p.images)?p.images:[])].filter(Boolean).map(String))];
   const img=photos.length?`<img id="detailMainPhoto" class="product-detail-image" src="${escapeHtml(photos[0])}" alt="${escapeHtml(p.name)}">${photos.length>1?`<div class="detail-photo-strip">${photos.map((url,i)=>`<button type="button" onclick="document.getElementById('detailMainPhoto').src=this.querySelector('img').src" aria-label="View product photo ${i+1}"><img src="${escapeHtml(url)}" alt="Product photo ${i+1}"></button>`).join('')}</div>`:''}`:`<div class="product-detail-image" style="display:grid;place-items:center;font-size:72px">${escapeHtml(p.name)}</div>`;
-  const discounted=p.price!=null&&effectivePrice(p)<Number(p.price);
-  const price=p.price==null?'Ask in store':`$${effectivePrice(p).toFixed(2)} ${escapeHtml(p.unit||'')}`;
-  const stock=p.stock==null?'Available':Number(p.stock)>0?'In stock':'Out of stock';
-  const maxQty=p.stock==null?50:Math.min(50,Number(p.stock));
-  const available=p.price!=null&&maxQty>0;
+  const sizes=clothingSizes(p), sized=sizes.length>0;
+  const selectedPrice=detailSize===null?null:sizePrice(p,detailSize);
+  const sizeOptions=sized?`<div style="margin:16px 0"><strong>Select size</strong><div class="wm-chips" style="margin-top:10px">${sizes.map((size,i)=>`<button type="button" class="wm-chip ${size===detailSize?'active':''}" aria-pressed="${size===detailSize}" ${sizeLimit(p,size)<=0||sizePrice(p,size)===null?'disabled style="opacity:.45"':''} onclick="chooseClothingSize(${i})">${escapeHtml(size)} · ${sizePrice(p,size)===null?'Unavailable':'$'+sizePrice(p,size).toFixed(2)}${sizeLimit(p,size)<=0?' · Sold out':''}</button>`).join('')}</div></div>`:'';
+  const discounted=!sized&&p.price!=null&&effectivePrice(p)<Number(p.price);
+  const price=sized?(selectedPrice===null?sizeRange(p):'$'+selectedPrice.toFixed(2)+' each'):p.price==null?'Ask in store':`$${effectivePrice(p).toFixed(2)} ${escapeHtml(p.unit||'')}`;
+  const stock=sized?(detailSize===null?'Select a size':sizeLimit(p,detailSize)>0?'In stock':'Out of stock'):p.stock==null?'Available':Number(p.stock)>0?'In stock':'Out of stock';
+  const maxQty=sized?(detailSize===null?0:sizeLimit(p,detailSize)):p.stock==null?50:Math.min(50,Number(p.stock));
+  const available=(sized?selectedPrice!==null:p.price!=null)&&maxQty>0;
   document.getElementById('productDetailContent').innerHTML=`${img}<div class="product-detail-info">
     <p class="meta">${escapeHtml(p.department||'')} ${p.category?' · '+escapeHtml(p.category):''}</p>
     <h2>${escapeHtml(p.name)}</h2>
     ${p.brand?`<p class="meta">Brand: ${escapeHtml(p.brand)}</p>`:''}
     <div class="product-detail-price">${price} ${discounted?`<small style="font-size:.8rem;color:var(--muted);text-decoration:line-through">$${Number(p.price).toFixed(2)}</small>`:''}</div>
     <p class="meta" style="color:${maxQty<=0?'#dc2626':'#16a34a'}">${stock}</p>
+    ${sizeOptions}
     <h3 style="font-size:1rem;margin-top:22px">Description</h3>
     <p class="desc">${escapeHtml(p.description||'More information about this product will be added soon.')}</p>
     ${available?`<div class="product-detail-qty"><strong>${isWeighted(p)?'Weight':'Quantity'}</strong><div style="display:flex;align-items:center;gap:16px"><button onclick="changeDetailQty(-1)" aria-label="Decrease">−</button><strong>${isWeighted(p)?detailSelectedQty+' lb':detailSelectedQty}</strong><button onclick="changeDetailQty(1)" aria-label="Increase">+</button></div></div>`:''}
-    <button class="product-detail-action" ${available?'':'disabled'} onclick="addFromProductDetail()">${available?(isWeighted(p)?'Choose weight & instructions':'Add to Cart'):'Unavailable'}</button>
+    <button class="product-detail-action" ${available?'':'disabled'} onclick="addFromProductDetail()">${available?(isWeighted(p)?'Choose weight & instructions':'Add to Cart'):(sized&&detailSize===null?'Select a size':'Unavailable')}</button>
   </div>`;
 }
+function chooseClothingSize(i){const p=PRODUCTS.find(x=>Number(x.id)===detailProductId);if(!p)return;const size=clothingSizes(p)[i];if(size===undefined||!sizeLimit(p,size)||sizePrice(p,size)===null)return;detailSize=size;detailSelectedQty=Math.min(sizeLimit(p,size),Math.max(1,Number(CART[sizeKey(p.id,size)])||1));renderProductDetail();}
 function changeDetailQty(direction){
   const p=PRODUCTS.find(x=>Number(x.id)===detailProductId);if(!p)return;
-  const step=stepFor(p),max=p.stock==null?50:Math.min(50,Number(p.stock));
+  const step=stepFor(p),max=clothingSizes(p).length?sizeLimit(p,detailSize):p.stock==null?50:Math.min(50,Number(p.stock));
   detailSelectedQty=Math.max(isWeighted(p)?1:1,Math.min(max,Math.round((detailSelectedQty+direction*step)*100)/100));
   renderProductDetail();
 }
@@ -2536,7 +2551,9 @@ function closeProductDetail(){
   window.scrollTo(0,detailScrollY);
 }
 function addFromProductDetail(){
-  const p=PRODUCTS.find(x=>Number(x.id)===detailProductId);if(!p||p.price==null||p.stock!=null&&Number(p.stock)<=0)return;
+  const p=PRODUCTS.find(x=>Number(x.id)===detailProductId);if(!p)return;
+  if(clothingSizes(p).length){if(detailSize===null||!clothingSizes(p).includes(detailSize)||sizePrice(p,detailSize)===null||!Number.isInteger(detailSelectedQty)||detailSelectedQty<1||detailSelectedQty>sizeLimit(p,detailSize))return;delete CART[p.id];CART[sizeKey(p.id,detailSize)]=detailSelectedQty;saveLocal();refreshAllCardsFor(p.id);renderCartChrome();renderDrawer();closeProductDetail();showToast('Added to cart');return;}
+  if(p.price==null||p.stock!=null&&Number(p.stock)<=0)return;
   if(isWeighted(p)){closeProductDetail();openWeightModal(p.id);return;}
   CART[p.id]=detailSelectedQty;saveLocal();refreshAllCardsFor(p.id);renderCartChrome();renderDrawer();
   closeProductDetail();showToast('Added to cart');
@@ -2546,6 +2563,8 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&detailProductId!==n
 function bumpAdd(btn,id){changeQty(id,1);btn.classList.add("added");btn.textContent="✓";}
 function changeQty(id,delta){
   const p=PRODUCTS.find(x=>x.id===id);
+  if(!p)return;
+  if(clothingSizes(p).length){openProductDetail(id);return;}
   const step=stepFor(p);
   let next=Math.round(((CART[id]||0)+delta)/step)*step;
   next=Math.max(0,Math.round(next*100)/100);
@@ -2637,6 +2656,7 @@ function calcPromoDiscount(subtotal){
 }
 
 async function applyPromoCode(){
+ if(hasSizedCart()){showToast("Promotions for sized clothing are not available yet.");return;}
  const input=document.getElementById('promoCodeInput');const msg=document.getElementById('promoMessage');
  const code=(input.value||'').trim().toUpperCase();if(!code){showToast('Enter a promo code first.');return;}
  try{
@@ -2652,14 +2672,17 @@ function removePromo(){ appliedPromo=null; const msg=document.getElementById("pr
 /* ─── CART ─── */
 function cartLines(){
   return Object.entries(CART).map(([id,qty])=>{
+    if(id.startsWith('[')){try{const [pid,size]=JSON.parse(id);const p=PRODUCTS.find(x=>Number(x.id)===pid);if(!p||!clothingSizes(p).includes(size)||sizePrice(p,size)===null||!Number.isInteger(qty)||qty<=0)return null;return {p:{...p,price:sizePrice(p,size),_selectedSize:size},qty,key:id};}catch(e){return null;}}
     const p=PRODUCTS.find(x=>x.id===Number(id));
-    return p?{p,qty}:null;
+    return p&&!clothingSizes(p).length?{p,qty,key:id}:null;
   }).filter(Boolean);
 }
+function changeSizeCart(index,delta){const line=cartLines()[index];if(!line||line.p._selectedSize===undefined)return;const next=line.qty+delta;if(next<=0)delete CART[line.key];else if(next<=sizeLimit(line.p,line.p._selectedSize))CART[line.key]=next;else{showToast('Not enough stock for this size');return;}saveLocal();renderCartChrome();renderDrawer();}
+function hasSizedCart(){return cartLines().some(({p})=>p._selectedSize!==undefined);}
 function renderCartChrome(){
   const lines=cartLines();
   const count=lines.length;
-  const subtotal=lines.reduce((s,{p,qty})=>s+p.price*qty,0);
+  const subtotal=lines.reduce((s,{p,qty})=>s+effectivePrice(p)*qty,0);
   ["cartDotTop","cartDotTab","cartDotDeals"].forEach(id=>{
     const el=document.getElementById(id);
     if(!el) return;
@@ -2674,24 +2697,25 @@ function renderCartChrome(){
 function renderDrawer(){
   const wrap=document.getElementById("drawerItems");
   const lines=cartLines();
-  wrap.innerHTML=lines.length?lines.map(({p,qty})=>{
+  wrap.innerHTML=lines.length?lines.map(({p,qty},index)=>{
+    const sized=p._selectedSize!==undefined;
     const step=stepFor(p);
     const ea=isWeighted(p)?` onclick="event.stopPropagation();openWeightModal(${p.id})" style="cursor:pointer;"`:"";
     const photo=p.image?`<img class="makka-cart-image" src="${escapeAttr(p.image)}" alt="${escapeAttr(p.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='grid'">`:'';
     const fallback=`<div class="makka-cart-image-fallback" style="${p.image?'display:none;':''}">${escapeHtml(p.name)}</div>`;
     return `<div class="drawer-item">
       ${photo}${fallback}
-      <div class="meta"><div class="item-name">${escapeHtml(p.name)}</div><div class="item-unit">$${Number(effectivePrice(p)).toFixed(2)} ${escapeHtml(p.unit||"")}</div>
+      <div class="meta"><div class="item-name">${escapeHtml(p.name)}</div>${sized?`<div class="item-unit">Size: ${escapeHtml(p._selectedSize)}</div>`:''}<div class="item-unit">$${Number(effectivePrice(p)).toFixed(2)} ${escapeHtml(p.unit||"")}</div>
       <div class="makka-cart-item-total">$${(Number(effectivePrice(p))*qty).toFixed(2)}</div>
       ${isWeighted(p)?`<div class="item-unit">${escapeHtml(MEAT_INSTRUCTIONS[p.id]||'No special instructions')}</div><button style="font-size:.73rem;color:var(--brand);font-weight:700" onclick="openWeightModal(${p.id})">Edit weight / instructions</button>`:''}
-      <button class="makka-cart-remove" onclick="changeQty(${p.id},-${qty})" aria-label="Remove ${escapeAttr(p.name)}">Remove</button></div>
-      <div class="stepper"><button onclick="changeQty(${p.id},${-step})">−</button><span class="qty"${ea}>${fmtQty(p,qty)}</span><button onclick="changeQty(${p.id},${step})">+</button></div>
+      <button class="makka-cart-remove" onclick="${sized?`changeSizeCart(${index},-${qty})`:`changeQty(${p.id},-${qty})`}" aria-label="Remove ${escapeAttr(p.name)}">Remove</button></div>
+      <div class="stepper"><button onclick="${sized?`changeSizeCart(${index},-1)`:`changeQty(${p.id},${-step})`}">−</button><span class="qty"${ea}>${fmtQty(p,qty)}</span><button onclick="${sized?`changeSizeCart(${index},1)`:`changeQty(${p.id},${step})`}">+</button></div>
     </div>`;
   }).join(""):`<div class="empty-state"><div class="big">🛒</div>Your cart is empty.<br>Find something delicious above.</div>`;
   const subtotal=lines.reduce((s,{p,qty})=>s+effectivePrice(p)*qty,0);
   const discount=0; // authoritative discount preview below
   const discounted=Math.max(0,subtotal-discount);
-  const tax=discounted*0.03;
+  const tax=lines.reduce((n,{p,qty})=>n+effectivePrice(p)*qty*(p.is_food===false?.08:.03),0);
   document.getElementById("sumSubtotal").textContent="$"+subtotal.toFixed(2);
   const discRow=document.getElementById("sumDiscountRow");
   if(discRow) discRow.style.display=discount>0?"flex":"none";
@@ -2704,7 +2728,7 @@ function renderDrawer(){
 let promoPreviewSerial=0;
 async function refreshPromotionPreview(lines){
  const serial=++promoPreviewSerial;
- if(!lines.length)return;
+ if(!lines.length||hasSizedCart())return;
  try{
   const r=await fetch('/.netlify/functions/preview-promotion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:appliedPromo?.code||'',items:lines.map(({p,qty})=>({id:p.id,qty}))})});
   const d=await r.json();if(!r.ok||serial!==promoPreviewSerial)return;
@@ -2719,10 +2743,11 @@ async function refreshPromotionPreview(lines){
 }
 function openCart(){document.getElementById("drawer").classList.add("open");document.getElementById("overlay").classList.add("open");renderDrawer();}
 function closeCart(){document.getElementById("drawer").classList.remove("open");document.getElementById("overlay").classList.remove("open");}
-function openCheckoutModal(){if(!cartLines().length){showToast("Your cart is empty.");return;}document.getElementById("checkoutModal").classList.add("open");makkaInitializePickup();}
+function openCheckoutModal(){if(hasSizedCart()){showToast("Sized clothing checkout is not available yet.");return;}if(!cartLines().length){showToast("Your cart is empty.");return;}document.getElementById("checkoutModal").classList.add("open");makkaInitializePickup();}
 function closeCheckoutModal(){document.getElementById("checkoutModal").classList.remove("open");makkaStopSlotUpdates();}
 
 async function submitCheckout(){
+ if(hasSizedCart()){showToast("Sized clothing checkout is not available yet.");return;}
   const name=document.getElementById("custName").value.trim();
   const phone=document.getElementById("custPhone").value.trim();
   const email=document.getElementById("custEmail").value.trim();
@@ -2849,7 +2874,7 @@ async function sendMakkaMsg(){
             <div class="mp-prod-price">${p.price!=null?"$"+Number(p.price).toFixed(2)+" "+(p.unit||""):"Ask in store"}</div>
             <div class="mp-prod-foot">
               <span class="mp-prod-stock${inStock?"":" out"}">${inStock?"In Stock":"Out of Stock"}</span>
-              ${p.price!=null?`<button class="mp-add-btn" onclick="changeQty(${p.id},1);showToast('Added to cart');this.textContent='✓ Added';this.style.background='var(--fresh)'">Add to Cart</button>`:""}
+              ${p.price!=null?`<button class="mp-add-btn" onclick="${clothingSizes(p).length?`openProductDetail(${p.id})`:`changeQty(${p.id},1);showToast('Added to cart');this.textContent='✓ Added';this.style.background='var(--fresh)'`}">Add to Cart</button>`:""}
             </div>
           </div>`;
         wrap.appendChild(card);
