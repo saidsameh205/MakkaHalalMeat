@@ -108,6 +108,9 @@
   .ipic{width:62px; height:62px; border-radius:12px; background:var(--panel2) center/cover no-repeat; display:flex; align-items:center; justify-content:center; font-size:1.7rem; flex:0 0 auto;}
   .iname{font-weight:800; font-size:1.02rem; line-height:1.25;}
   .iqty{margin-top:3px; font-size:1.05rem; font-weight:900; color:var(--gold);}
+  .isize{display:inline-block;margin-top:6px;padding:5px 10px;border:1px solid rgba(226,166,59,.55);border-radius:8px;color:var(--gold);font-size:.92rem;font-weight:800;overflow-wrap:anywhere;}
+  .isize-price{margin-top:5px;font-size:.84rem;color:var(--muted);}
+  .iactions.sized{grid-template-columns:1fr 1fr;}
   .istate{margin-top:8px; font-weight:800; font-size:.92rem;}
   .istate.picked{color:var(--green);} .istate.unavailable{color:var(--red);} .istate.substituted{color:var(--gold);}
   .iactions{display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:8px; margin-top:12px;}
@@ -711,6 +714,8 @@ function renderSheet() {
   }[o.substitution_pref] || [];
 
   const itemsHtml = o.items.map((it) => itemHtml(o, it, editable)).join("");
+  const hasClothing = o.items.some(clothingSize);
+  const unresolvedClothing = o.items.some(it => !clothingResolved(it));
   const showTotal = o.adjusted_total != null && (o.items.some((i) => i.pick_status !== "pending") || o.adjusted_total !== o.total);
 
   let action = "";
@@ -718,6 +723,12 @@ function renderSheet() {
   else if (o.status === "Preparing") action = `<button class="btn ${pending ? "secondary" : "green"}" onclick="setStatus(${o.id},'Ready for Pickup')">${pending ? `${pending} item${pending === 1 ? "" : "s"} left to pick` : "✓ All set — mark Ready for Pickup"}</button>`;
   else if (o.status === "Ready for Pickup") action = `<div class="two"><button class="btn secondary" onclick="setStatus(${o.id},'Preparing')">Back to picking</button><button class="btn green" onclick="setStatus(${o.id},'Completed')">Handed to customer ✓</button></div>`;
 
+  if (hasClothing && unresolvedClothing && (o.status === "Preparing" || o.status === "Ready for Pickup")) {
+    action = `<button class="btn secondary" disabled>Verify clothing sizes and quantities first</button>`;
+    if (o.status === "Ready for Pickup") action += `<button class="btn secondary" onclick="setStatus(${o.id},'Preparing')">Back to picking</button>`;
+  } else if (hasClothing && o.status === "Ready for Pickup" && o.payment_status !== "captured") {
+    action = `<div class="two"><button class="btn secondary" onclick="setStatus(${o.id},'Preparing')">Back to picking</button><button class="btn secondary" disabled>Capture payment before handoff</button></div>`;
+  }
   $("sheet").innerHTML = `<div class="inner">
     <header>
       <button class="back" onclick="closeSheet()">←</button>
@@ -739,7 +750,10 @@ function renderSheet() {
   </div></div>`;
 }
 function fmtQ(it, q) { return it.weighted ? `${Number(q)} lb` : `${Number(q)}`; }
+function clothingSize(it) { return typeof it?.size === "string" ? it.size.trim() : ""; }
+function clothingResolved(it) { return !clothingSize(it) || (it.pick_status === "picked" && Number(it.qty) > 0 && Number.isSafeInteger(Number(it.qty)) && Number(it.picked_qty) === Number(it.qty)); }
 function itemHtml(o, it, editable) {
+  const size = clothingSize(it);
   const pic = it.image ? `background-image:url('${esc(it.image)}')` : "";
   let state = "", actions = "";
   if (it.pick_status === "picked") {
@@ -752,17 +766,17 @@ function itemHtml(o, it, editable) {
   }
   const w = weighing && weighing.id === o.id && weighing.idx === it.index;
   if (editable) {
-    if (w) {
+    if (w && !size) {
       actions = `<div class="weigh"><input id="wt" type="number" inputmode="decimal" step="0.01" min="0" value="${it.picked_qty != null ? it.picked_qty : it.qty}" onkeydown="if(event.key==='Enter')confirmPick(${o.id},${it.index})"><span>lb</span><button class="btn small green" onclick="confirmPick(${o.id},${it.index})">Save</button><button class="btn small secondary" onclick="weighing=null;renderSheet()">✕</button></div>`;
     } else if (it.pick_status === "pending") {
-      actions = `<div class="iactions"><button class="a-pick" onclick="pickItem(${o.id},${it.index})">✓ Picked</button><button class="a-out" onclick="askUnavailable(${o.id},${it.index})">Unavailable</button><button class="a-sub" onclick="openSub(${o.id},${it.index})">Substitute</button></div>`;
+      actions = `<div class="iactions${size ? " sized" : ""}"><button class="a-pick" onclick="pickItem(${o.id},${it.index})">✓ Picked</button><button class="a-out" onclick="askUnavailable(${o.id},${it.index})">Unavailable</button>${size ? "" : `<button class="a-sub" onclick="openSub(${o.id},${it.index})">Substitute</button>`}</div>`;
     } else {
       actions = `<button class="undo" onclick="itemAction(${o.id},${it.index},'reset')">Undo</button>`;
     }
   }
   return `<div class="item ${it.pick_status}">
     <div class="irow"><div class="ipic" style="${pic}">${it.image ? "" : esc(it.emoji)}</div>
-      <div style="flex:1;min-width:0"><div class="iname">${esc(it.name)}</div><div class="iqty">Ordered: ${fmtQ(it, it.qty)}</div></div></div>
+      <div style="flex:1;min-width:0"><div class="iname">${esc(it.name)}</div>${size ? `<div class="isize"><span>Size:</span> <span class="iname">${esc(size)}</span></div><div class="isize-price">${it.price == null ? "Price unavailable" : `${money(it.price)} × ${esc(it.qty)} · ${money(Number(it.price)*Number(it.qty))}`}</div>` : ""}<div class="iqty">Ordered: ${fmtQ(it, it.qty)}</div></div></div>
     ${state}${actions}</div>`;
 }
 
@@ -776,6 +790,7 @@ async function itemAction(id, idx, action, extra = {}) {
 function pickItem(id, idx) {
   const o = findOrder(id); const it = o.items[idx];
   if (onHold(o)) { toast("Picking is paused — cancellation request pending"); return; }
+  if (clothingSize(it)) { itemAction(id, idx, "picked", { picked_qty: Number(it.qty) }); return; }
   if (it.weighted) { weighing = { id, idx }; renderSheet(); const el = $("wt"); if (el) { el.focus(); el.select(); } }
   else itemAction(id, idx, "picked");
 }
@@ -787,6 +802,11 @@ function confirmPick(id, idx) {
 }
 function askUnavailable(id, idx) {
   const o = findOrder(id); const it = o.items[idx];
+  const size = clothingSize(it);
+  if (size) {
+    showModal(`<h3>${esc(it.name)} — ${esc(size)}</h3><p>Mark unavailable and ask the admin to review the order. Clothing substitutions and stock corrections are disabled here.</p><button class="btn" onclick="confirmUnavailable(${id},${idx},false)">Mark unavailable</button><button class="btn secondary" onclick="closeModal()">Cancel</button>`);
+    return;
+  }
   const first = (o.customer_name || "there").split(" ")[0];
   const pref = o.substitution_pref;
   const hint = pref === "call" ? "They asked to be contacted first — you can text them now." : pref === "substitute" ? "They're OK with a substitute — consider picking one." : "They said to skip it if it's out.";
@@ -800,7 +820,11 @@ function askUnavailable(id, idx) {
 }
 function confirmUnavailable(id, idx, soldOut) { closeModal(); itemAction(id, idx, "unavailable", { mark_sold_out: soldOut }); }
 async function setStatus(id, status) {
-  if (onHold(findOrder(id))) { toast("Picking is paused — cancellation request pending"); return; }
+  const order = findOrder(id);
+  if (!order) return;
+  if (onHold(order)) { toast("Picking is paused — cancellation request pending"); return; }
+  if (["Ready for Pickup", "Completed"].includes(status) && order.items.some(it => !clothingResolved(it))) { toast("Verify clothing sizes and quantities first"); return; }
+  if (status === "Completed" && order.items.some(clothingSize) && order.payment_status !== "captured") { toast("Capture payment before handoff"); return; }
   try {
     const data = await api("staff-update-order", { method: "POST", body: JSON.stringify({ id, op: "status", status }) });
     applyUpdated(data.order);
@@ -823,8 +847,9 @@ async function ensureCatalog() {
   return CATALOG;
 }
 async function openSub(id, idx) {
-  subCtx = { id, idx, product: null };
   const o = findOrder(id); const it = o.items[idx];
+  if (clothingSize(it)) { toast("Clothing substitutions are not supported yet."); return; }
+  subCtx = { id, idx, product: null };
   showModal(`<h3>Substitute for ${esc(it.name)}</h3><p>Search for a similar item to swap in.</p>
     <input id="subQ" class="field" style="margin-bottom:0" placeholder="Search items…" oninput="renderSub(this.value)" autocomplete="off">
     <div class="subres" id="subRes"><p style="margin-top:14px">Loading items…</p></div>
@@ -973,6 +998,13 @@ if (TOKEN) { startApp(); }
     "No meat orders waiting.": "No hay pedidos de carne pendientes.",
     "Mark the meat portion ready? The order will stay open.": "¿Marcar la carne como lista? El pedido permanecerá abierto.",
     "Unable to mark meat ready": "No se pudo marcar la carne como lista",
+    "Size:": "Talla:",
+    "Price unavailable": "Precio no disponible",
+    "Verify clothing sizes and quantities first": "Verifica primero las tallas y cantidades de ropa",
+    "Capture payment before handoff": "Cobra el pago antes de entregar",
+    "Mark unavailable": "Marcar no disponible",
+    "Unavailable": "No disponible",
+    "Mark unavailable and ask the admin to review the order. Clothing substitutions and stock corrections are disabled here.": "Marca no disponible y pide al administrador revisar el pedido. Las sustituciones y correcciones de inventario de ropa están desactivadas aquí.",
     "Picked": "Preparado",
     "Out of stock": "Agotado",
     "Substitute": "Sustituir",
