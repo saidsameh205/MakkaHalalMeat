@@ -1429,6 +1429,18 @@ body.dark #homeFeaturedSection .makka-featured-heading p {color:#c6b8c0;}
 @keyframes makkaWordsIn{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
 @media(prefers-reduced-motion:reduce){#makkaLaunchScreen{transition:none}.makka-launch-progress::after{animation:none}.makka-launch-logo,.makka-launch-title,.makka-launch-sub,.makka-launch-progress{animation:none!important;opacity:1!important;transform:none!important}}
 </style>
+<style id="makka-delete-style">
+.makka-delete-section{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
+.makka-delete-link{color:#b42332;font-weight:750;font-size:.9rem;padding:8px 0;text-align:left}
+body.dark .makka-delete-link{color:#ff9ca5}
+#makkaDeletePanel{margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg)}
+#makkaDeletePanel[hidden]{display:none!important}
+.makka-account .makka-delete-confirm{display:flex;align-items:flex-start;gap:9px;line-height:1.5}
+.makka-account .makka-delete-confirm input{width:18px;height:18px;margin:2px 0 0;flex:none;accent-color:#a51c30}
+.makka-delete-submit{display:block;width:100%;padding:13px;border-radius:10px;background:#a51c30;color:white;font-weight:750}
+.makka-delete-submit:disabled{opacity:.55;cursor:wait}
+#makkaDeleteStatus{overflow-wrap:anywhere}
+</style>
 </head>
 <body data-view="home" data-dept="meat">
 <div id="makkaLaunchScreen" role="status" aria-label="Welcome to Makka Halal Meat">
@@ -1669,6 +1681,20 @@ window.setTimeout(function(){
         <h3>Profile Settings</h3>
         <form onsubmit="makkaSaveProfile(event)"><label>Name<input id="makkaProfileName" autocomplete="name"></label><label>Email<input id="makkaProfileEmail" type="email" disabled></label><label>Phone<input id="makkaProfilePhone" type="tel" autocomplete="tel"></label><button type="submit" class="makka-accent-btn">Save Profile</button></form>
         <section class="makka-email-prefs"><h3>Marketing email preferences</h3><p>Choose whether you'd like special offers, new arrivals and promotions. This does not control order confirmation messages.</p><label class="makka-preference-check"><input type="checkbox" id="makkaAccountMarketing"> Email me promotions from Makka Halal Meat. I can unsubscribe any time.</label><button type="button" class="makka-accent-btn" onclick="makkaSaveMarketing()">Save email preference</button><p id="makkaMarketingStatus" aria-live="polite"></p></section><button type="button" class="makka-text-btn" onclick="makkaSignOut()">Sign Out</button>
+        <section class="makka-delete-section" data-no-translate>
+          <button type="button" id="makkaDeleteOpen" class="makka-delete-link" onclick="makkaToggleDelete(true)" aria-expanded="false" aria-controls="makkaDeletePanel">Delete Account</button>
+          <div id="makkaDeletePanel" hidden>
+            <h3>Permanently delete your account?</h3>
+            <p>Your account, saved favorites and marketing preferences will be removed. Existing orders and necessary transaction records will be retained. Save your order codes before continuing. This cannot be undone.</p>
+            <form id="makkaDeleteForm" onsubmit="makkaDeleteAccount(event)">
+              <label>Current password<input id="makkaDeletePassword" type="password" autocomplete="current-password" maxlength="1024" required></label>
+              <label class="makka-delete-confirm"><input id="makkaDeleteConfirm" type="checkbox" required> I understand that my account will be permanently deleted.</label>
+              <p id="makkaDeleteStatus" role="alert" aria-live="polite"></p>
+              <button id="makkaDeleteSubmit" type="submit" class="makka-delete-submit">Permanently Delete Account</button>
+              <button id="makkaDeleteCancel" type="button" class="makka-text-btn" onclick="makkaToggleDelete(false)">Cancel</button>
+            </form>
+          </div>
+        </section>
       </section>
       <section class="makka-history-section" aria-label="Order history">
         <div class="makka-history-header"><h3>Order History</h3><span>Recent orders first</span></div>
@@ -3128,7 +3154,7 @@ async function makkaSubmitAuth(ev){ev.preventDefault();try{const body={email:doc
 async function makkaRefreshAccount(){const token=localStorage.getItem('makka_customer_token');document.getElementById('makkaGuestAccount').hidden=!!token;document.getElementById('makkaSignedAccount').hidden=!token;if(!token){makkaRenderGuestOrders();return;}try{const profile=await makkaAccountFetch('customer-me');document.getElementById('makkaWelcome').textContent='My Orders';document.getElementById('makkaProfileName').value=profile.name||'';document.getElementById('makkaProfileEmail').value=profile.email||'';document.getElementById('makkaProfilePhone').value=profile.phone||'';makkaLoadMarketing();const orders=await makkaAccountFetch('customer-orders');document.getElementById('makkaAccountOrders').innerHTML=Array.isArray(orders)&&orders.length?orders.map(o=>`<div class="makka-order"><strong>${escapeHtml(o.order_code||'Order')}</strong> · ${escapeHtml(o.status||'')}<small>${escapeHtml((o.items||[]).map(i=>i.name).join(', '))}</small><small>Total: $${Number(o.total||0).toFixed(2)}</small></div>`).join(''):'No account orders yet. Guest orders may not appear here.';}catch(e){if(/session expired|session ended|unauthorized|invalid token|sign in again|account is no longer active/i.test(e.message)){localStorage.removeItem('makka_customer_token');document.getElementById('makkaGuestAccount').hidden=false;document.getElementById('makkaSignedAccount').hidden=true;makkaRenderGuestOrders();}else showToast(e.message);}}
 function makkaToggleProfileSettings(){const panel=document.getElementById('makkaProfileSettings'),btn=document.getElementById('makkaProfileSettingsBtn');if(!panel||!btn)return;panel.hidden=!panel.hidden;btn.setAttribute('aria-expanded',String(!panel.hidden));if(!panel.hidden)panel.scrollIntoView({behavior:'smooth',block:'nearest'});}
 async function makkaSaveProfile(ev){ev.preventDefault();try{await makkaAccountFetch('customer-me','PATCH',{name:document.getElementById('makkaProfileName').value.trim(),phone:document.getElementById('makkaProfilePhone').value.trim()});showToast('Profile saved');makkaRefreshAccount();}catch(e){showToast(e.message);}}
-function makkaSignOut(){localStorage.removeItem('makka_customer_token');document.getElementById('makkaGuestAccount').hidden=false;document.getElementById('makkaSignedAccount').hidden=true;showToast('Signed out');}
+function makkaSignOut(){if(makkaDeleteBusy)return;makkaToggleDelete(false);localStorage.removeItem('makka_customer_token');document.getElementById('makkaGuestAccount').hidden=false;document.getElementById('makkaSignedAccount').hidden=true;showToast('Signed out');}
 function makkaLinkContact(){const addr=document.getElementById('infoAddress'),phone=document.getElementById('infoPhone');if(addr){const a=addr.textContent.trim();if(a){const link=document.createElement('a');link.className='makka-contact';link.href='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(a);link.target='_blank';link.rel='noopener noreferrer';link.textContent=a;addr.replaceChildren(link);}}if(phone){const n=phone.textContent.trim();if(n){const link=document.createElement('a');link.className='makka-contact';link.href='tel:'+n.replace(/[^+0-9]/g,'');link.textContent=n;phone.replaceChildren(link);}}}
 document.addEventListener('DOMContentLoaded',makkaLinkContact);
 
@@ -3219,5 +3245,50 @@ function makkaShowOrderSuccess(data){const el=document.getElementById('makkaOrde
 function makkaCloseSuccess(){document.getElementById('makkaOrderSuccess').hidden=true;}
 async function makkaLoadMarketing(){const cb=document.getElementById('makkaAccountMarketing');if(!cb)return;try{const d=await makkaAccountFetch('marketing-preferences');cb.checked=!!d.opted_in;document.getElementById('makkaMarketingStatus').textContent='';}catch(e){document.getElementById('makkaMarketingStatus').textContent='Unable to load preference: '+e.message;}}
 async function makkaSaveMarketing(){const el=document.getElementById('makkaMarketingStatus');try{const checked=!!document.getElementById('makkaAccountMarketing').checked;await makkaAccountFetch('marketing-preferences','POST',{opted_in:checked});el.textContent=checked?'Subscribed to marketing emails.':'Unsubscribed from marketing emails.';}catch(e){el.textContent='Could not save preference: '+e.message;}}
+
+let makkaDeleteBusy=false;
+function makkaToggleDelete(open){
+  if(makkaDeleteBusy)return;
+  const panel=document.getElementById('makkaDeletePanel');
+  document.getElementById('makkaDeleteForm').reset();
+  document.getElementById('makkaDeleteStatus').textContent='';
+  panel.hidden=!open;
+  document.getElementById('makkaDeleteOpen').setAttribute('aria-expanded',String(open));
+  if(open)document.getElementById('makkaDeletePassword').focus();
+  else document.getElementById('makkaDeleteOpen').focus();
+}
+async function makkaDeleteAccount(ev){
+  ev.preventDefault();
+  if(makkaDeleteBusy)return;
+  const form=document.getElementById('makkaDeleteForm');
+  const status=document.getElementById('makkaDeleteStatus');
+  const password=document.getElementById('makkaDeletePassword').value;
+  const token=localStorage.getItem('makka_customer_token');
+  if(!token){status.textContent='Please sign in again.';return;}
+  if(!password||!document.getElementById('makkaDeleteConfirm').checked)return;
+  makkaDeleteBusy=true;
+  for(const el of form.elements)el.disabled=true;
+  status.textContent='Deleting account…';
+  try{
+    const result=await makkaAccountFetch('customer-delete-account','POST',{password,confirm:true});
+    if(result?.deleted!==true)throw new Error('Deletion could not be confirmed. Please contact the store.');
+    if(localStorage.getItem('makka_customer_token')===token){
+      localStorage.removeItem('makka_customer_token');
+      for(const key of ['mhm_favs','mhm_cart','mhm_meat_instructions','makka_last_pickup'])localStorage.removeItem(key);
+      // Reload to discard profile details and in-memory account state.
+      sessionStorage.setItem('makka_deleted_notice','1');
+      location.reload();
+    }
+  }catch(e){status.textContent=e.message||'Unable to delete your account. Please try again.';}
+  finally{makkaDeleteBusy=false;for(const el of form.elements)el.disabled=false;document.getElementById('makkaDeletePassword').value='';}
+}
+document.addEventListener('DOMContentLoaded',()=>{
+  if(sessionStorage.getItem('makka_deleted_notice')==='1'){
+    sessionStorage.removeItem('makka_deleted_notice');
+    switchView('orders');
+    showToast('Your account has been permanently deleted.');
+  }
+});
+
 </script></body>
 </html>
