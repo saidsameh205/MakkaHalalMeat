@@ -433,6 +433,16 @@ a{color:var(--brand);text-decoration:none;}
           </div>
           <label class="toggle"><input type="checkbox" id="fldByWeight"><span class="toggle-slider"></span></label>
         </div>
+        <div id="makkaPricePanel" style="display:none;border:1px solid #ddd;border-radius:12px;padding:12px;margin:12px 0">
+          <div class="section-label">Price Reduction &amp; Deals Placement</div>
+          <p id="makkaPricePreview" style="font-size:.84rem;font-weight:600;color:var(--fresh);margin:8px 0" aria-live="polite"></p>
+          <p style="font-size:.8rem">For saved products. This changes the regular selling price permanently. Other unsaved edits are not saved by this button.</p>
+          <div class="fld"><label>New regular price ($)</label><input id="makkaNewPrice" type="number" min="0.01" step="0.01" oninput="previewMakkaPriceReduction()"></div>
+          <label style="display:block;margin:10px 0"><input id="makkaShowReduction" type="checkbox"> Show original price and savings in app</label>
+          <label style="display:block;margin:10px 0"><input id="makkaShowDeals" type="checkbox"> Add to Today's Deals</label>
+          <button type="button" class="btn-save" onclick="saveMakkaPriceReduction(this)">Apply price &amp; display settings</button>
+          <p style="font-size:.75rem;color:var(--muted);margin-top:8px">Clear any existing sale or reduced price using Save Product before applying a new permanent reduction. Sized products use the size-price editor.</p>
+        </div>
         <div class="section-label">Sale Price (This Week's Deals)</div>
         <div class="form-grid">
           <div class="fld">
@@ -1097,10 +1107,42 @@ function readSizeRows(){
  }return result;
 }
 /* ─── EDITOR ─── */
+
+function initMakkaPricePanel(id){
+  const p=ALL_PRODUCTS.find(x=>String(x.id)===String(id));
+  const panel=document.getElementById('makkaPricePanel');
+  panel.style.display=p?'block':'none'; if(!p)return;
+  document.getElementById('makkaNewPrice').value=p.price??'';
+  document.getElementById('makkaShowReduction').checked=p.show_price_reduction??(Number(p.sale_price)>0&&Number(p.sale_price)<Number(p.price));
+  document.getElementById('makkaShowDeals').checked=p.show_in_deals??(Number(p.sale_price)>0&&Number(p.sale_price)<Number(p.price));
+  if(Object.keys(p.size_inventory||{}).length){document.getElementById('makkaNewPrice').disabled=true;document.getElementById('makkaShowReduction').checked=false;document.getElementById('makkaShowReduction').disabled=true;}
+  else {document.getElementById('makkaNewPrice').disabled=false;document.getElementById('makkaShowReduction').disabled=false;}
+  previewMakkaPriceReduction();
+}
+function previewMakkaPriceReduction(){
+  const p=ALL_PRODUCTS.find(x=>String(x.id)===String(editingProductId));
+  if(!p)return;
+  const current=Number(p.price), next=Number(document.getElementById('makkaNewPrice').value);
+  const old=next<current?current:Number(p.reference_price??current);
+  const savings=old-next;
+  const el=document.getElementById('makkaPricePreview');
+  el.textContent=next>0&&next<=current&&savings>0?'Original: $'+old.toFixed(2)+' · New: $'+next.toFixed(2)+' · Save '+Math.round(savings/old*100)+'%':'Current regular price: $'+current.toFixed(2);
+}
+async function saveMakkaPriceReduction(btn){
+  const id=editingProductId,p=ALL_PRODUCTS.find(x=>String(x.id)===String(id));if(!p)return;
+  const price=Number(document.getElementById('makkaNewPrice').value);
+  if(!Number.isFinite(price)||price<=0||price>Number(p.price)){showToast('Enter a positive price no higher than the current price','error');return;}
+  if(!confirm('Apply price and visibility settings now? This reloads the editor; other unsaved changes will be discarded.'))return;
+  btn.disabled=true;
+  try{const updated=await api('admin-product-price',{method:'PATCH',body:JSON.stringify({id,price,expected_price:Number(p.price),show_price_reduction:document.getElementById('makkaShowReduction').checked,show_in_deals:document.getElementById('makkaShowDeals').checked})});ALL_PRODUCTS=ALL_PRODUCTS.map(x=>String(x.id)===String(id)?{...x,...updated}:x);renderProductList();renderStats();if(String(editingProductId)===String(id))openEditor(id);showToast('Price and display settings saved','success');}
+  catch(e){showToast(e.message,'error');}finally{btn.disabled=false;}
+}
+
 function openEditor(id){
   const p = ALL_PRODUCTS.find(x=>x.id===id);
   if(!p) return;
   editingProductId = id;
+  initMakkaPricePanel(id);
   currentImageUrl = p.image || null;
   currentImageFile = null;
   document.getElementById("editorTitle").textContent = "Edit Product";
@@ -1128,6 +1170,7 @@ function openEditor(id){
   showEditorView();
 }
 function openNewProduct(){
+  document.getElementById("makkaPricePanel").style.display="none";
   editingProductId = null;
   currentImageUrl = null;
   currentImageFile = null;
