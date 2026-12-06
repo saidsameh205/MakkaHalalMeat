@@ -1,5 +1,9 @@
 
-const Stripe = require('stripe');
+const {
+  getStripe,
+  isPaymentReference,
+  resolvePayment
+} = require('./_stripe-payment');
 
 const {
   json,
@@ -29,9 +33,12 @@ exports.handler = async (event) => {
 
     const finalAmount = Number(body.finalAmount);
 
-    if (!sessionId.startsWith('cs_')) {
+    // Support both website Checkout Sessions
+    // and native app PaymentIntents.
+
+    if (!isPaymentReference(sessionId)) {
       throw new Error(
-        'Missing or invalid Stripe Checkout Session ID'
+        'Missing or invalid Stripe payment reference'
       );
     }
 
@@ -45,7 +52,7 @@ exports.handler = async (event) => {
     }
 
     const rows = await supabaseFetch(
-      `orders?stripe_session_id=eq.${encodeURIComponent(sessionId)}&select=id,status,items,total,adjusted_total,payment_status,cancel_request_status`
+      `orders?stripe_session_id=eq.${encodeURIComponent(sessionId)}&select=id,order_code,status,items,total,adjusted_total,payment_status,cancel_request_status`
     );
 
     const order = rows && rows[0];
@@ -71,6 +78,21 @@ exports.handler = async (event) => {
       );
     }
 
+    if (order.status === 'Awaiting Payment') {
+      throw new Error(
+        'This order has not been confirmed yet.'
+      );
+    }
+
+    if (
+      ['refunded', 'partially_refunded', 'cancelled']
+        .includes(order.payment_status)
+    ) {
+      throw new Error(
+        'Refunded or cancelled payments cannot be captured.'
+      );
+    }
+
     const items = Array.isArray(order.items)
       ? order.items
       : [];
@@ -82,6 +104,12 @@ exports.handler = async (event) => {
     );
 
     const cents = Math.round(finalAmount * 100);
+
+    if (!Number.isSafeInteger(cents)) {
+      throw new Error('Invalid final payment amount.');
+    }
+
+    // Preserve existing clothing checkout protections.
 
     if (sizedItems.length) {
 
@@ -130,25 +158,35 @@ exports.handler = async (event) => {
       }
     }
 
-    if (!process.env.STRIPE_SECRET_KEY) {
-      throw new Error('Stripe is not configured.');
+    // Resolve either a website Checkout Session
+    // or a native app PaymentIntent.
+
+    const stripe = getStripe();
+
+    if (!order.order_code) {
+      throw new Error('Missing order code.');
     }
 
-    const stripe = new Stripe(
-      process.env.STRIPE_SECRET_KEY
+    const payment = await resolvePayment(
+      stripe,
+      sessionId,
+      {
+        orderCode: order.order_code,
+        expandCharge: true
+      }
     );
 
-    const session =
-      await stripe.checkout.sessions.retrieve(
-        sessionId,
-        { expand: ['payment_intent'] }
-      );
-
-    const pi = session.payment_intent;
+    const pi = payment.paymentIntent;
 
     if (!pi) {
       throw new Error(
-        'No PaymentIntent found for this checkout session'
+        'No PaymentIntent found for this order.'
+      );
+    }
+
+    if (pi.currency !== 'usd') {
+      throw new Error(
+        'Unexpected payment currency.'
       );
     }
 
@@ -162,6 +200,20 @@ exports.handler = async (event) => {
       if (pi.amount_received !== cents) {
         throw new Error(
           'Payment was already captured for a different amount.'
+        );
+      }
+
+      const charge = pi.latest_charge;
+
+      if (!charge || typeof charge !== 'object') {
+        throw new Error(
+          'Unable to verify the captured payment.'
+        );
+      }
+
+      if (Number(charge.amount_refunded || 0) > 0) {
+        throw new Error(
+          'This payment has already been refunded or partially refunded.'
         );
       }
 
@@ -187,16 +239,20 @@ exports.handler = async (event) => {
       // Recheck the order immediately before capture.
 
       const latest = await supabaseFetch(
-        `orders?id=eq.${order.id}&select=status,cancel_request_status,items,total,adjusted_total`
+        `orders?id=eq.${order.id}&select=status,cancel_request_status,payment_status,items,total,adjusted_total,stripe_session_id`
       );
 
       const current = latest && latest[0];
 
       if (
         !current ||
+        current.stripe_session_id !== sessionId ||
         current.cancel_request_status === 'pending' ||
+        current.status === 'Awaiting Payment' ||
         current.status === 'Cancelled' ||
-        current.status === 'Abandoned'
+        current.status === 'Abandoned' ||
+        ['refunded', 'partially_refunded', 'cancelled']
+          .includes(current.payment_status)
       ) {
         throw new Error(
           'Order changed before payment capture.'
@@ -217,6 +273,9 @@ exports.handler = async (event) => {
           );
         }
       }
+
+      // Capture the final amount.
+      // Works for website cards, native cards and Apple Pay.
 
       captured = await stripe.paymentIntents.capture(
         pi.id,
@@ -242,7 +301,7 @@ exports.handler = async (event) => {
     try {
 
       const saved = await supabaseFetch(
-        `orders?id=eq.${order.id}&status=not.in.(Cancelled,Abandoned)`,
+        `orders?id=eq.${order.id}&stripe_session_id=eq.${encodeURIComponent(sessionId)}&status=not.in.(Cancelled,Abandoned)&payment_status=not.in.(refunded,partially_refunded,cancelled)`,
         {
           method: 'PATCH',
           headers: {
@@ -276,7 +335,7 @@ exports.handler = async (event) => {
       capturedAmount:
         captured.amount_received / 100,
       orderCode:
-        session.client_reference_id || '',
+        payment.orderCode || order.order_code || '',
       orderUpdated,
       ...(!orderUpdated
         ? {
