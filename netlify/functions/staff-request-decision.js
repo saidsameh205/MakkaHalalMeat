@@ -1,5 +1,5 @@
 
-const Stripe = require('stripe');
+const { getStripe, resolvePayment } = require('./_stripe-payment');
 
 const {
   json,
@@ -21,30 +21,21 @@ function httpError(status, message) {
   );
 }
 
-async function paymentIntentFor(
-  stripe, order, expandCharge
-) {
+async function paymentIntentFor(stripe, order, expandCharge) {
   if (!order.stripe_session_id) return null;
+  if (!order.order_code) throw httpError(409, 'Missing order code.');
 
-  const session =
-    await stripe.checkout.sessions.retrieve(
-      order.stripe_session_id
-    );
+  // Resolve both hosted Checkout Sessions and native PaymentIntents.
+  const payment = await resolvePayment(stripe, order.stripe_session_id, {
+    orderCode: order.order_code,
+    expandCharge: Boolean(expandCharge)
+  });
 
-  const piId =
-    typeof session.payment_intent === 'string'
-      ? session.payment_intent
-      : session.payment_intent &&
-        session.payment_intent.id;
-
-  if (!piId) return null;
-
-  return stripe.paymentIntents.retrieve(
-    piId,
-    expandCharge
-      ? { expand: ['latest_charge'] }
-      : undefined
-  );
+  const pi = payment.paymentIntent;
+  if (pi && pi.currency !== 'usd') {
+    throw httpError(409, 'Unexpected payment currency.');
+  }
+  return pi;
 }
 
 exports.handler = async (event) => {
@@ -256,9 +247,7 @@ exports.handler = async (event) => {
         );
       }
 
-      const stripe = new Stripe(
-        process.env.STRIPE_SECRET_KEY
-      );
+      const stripe = getStripe();
 
       const pi = await paymentIntentFor(
         stripe, order, true
@@ -417,9 +406,7 @@ exports.handler = async (event) => {
         );
       }
 
-      const stripe = new Stripe(
-        process.env.STRIPE_SECRET_KEY
-      );
+      const stripe = getStripe();
 
       const pi = await paymentIntentFor(
         stripe, order, true
