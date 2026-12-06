@@ -7,8 +7,6 @@ const {
 
 exports.handler = async (event) => {
 
-  // Only accept POST requests.
-
   if (event.httpMethod !== 'POST') {
     return json(405, {
       error: 'Method Not Allowed'
@@ -17,7 +15,7 @@ exports.handler = async (event) => {
 
   try {
 
-    // Verify the customer's current session.
+    // Authenticate the customer.
 
     const auth = await requireCustomer(event);
 
@@ -25,7 +23,7 @@ exports.handler = async (event) => {
       return auth.response;
     }
 
-    // Validate request body.
+    // Validate the request.
 
     let body;
 
@@ -38,17 +36,12 @@ exports.handler = async (event) => {
     }
 
     const password = body?.password;
-    const confirmed = body?.confirm === true;
 
-    // Require explicit deletion confirmation.
-
-    if (!confirmed) {
+    if (body?.confirm !== true) {
       return json(400, {
         error: 'Please confirm that you want to permanently delete your account.'
       });
     }
-
-    // Require the current account password.
 
     if (
       typeof password !== 'string' ||
@@ -62,11 +55,13 @@ exports.handler = async (event) => {
 
     // Retrieve the authenticated customer.
 
-    const customerId = encodeURIComponent(auth.customerId);
+    const customerId = encodeURIComponent(
+      auth.customerId
+    );
 
     const rows = await supabaseFetch(
       `customers?id=eq.${customerId}` +
-      '&select=id,active,password_hash,locked_until'
+      '&select=id,active,password_hash'
     );
 
     const customer = rows?.[0];
@@ -77,34 +72,54 @@ exports.handler = async (event) => {
       });
     }
 
-    // Respect existing account lockouts.
+    // Atomically reserve a password attempt.
 
-    if (
-      customer.locked_until &&
-      new Date(customer.locked_until).getTime() > Date.now()
-    ) {
+    const attempt = await supabaseFetch(
+      'rpc/makka_reserve_delete_attempt',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          p_customer_id: customer.id,
+          p_password_hash: customer.password_hash
+        })
+      }
+    );
+
+    if (attempt === 'locked') {
       return json(429, {
-        error: 'Your account is temporarily locked. Please try again later.'
+        error: 'Too many password attempts. Please try again after 15 minutes or reset your password.'
       });
     }
 
-    // Verify the password.
+    if (
+      attempt !== 'allowed' &&
+      attempt !== 'last_attempt'
+    ) {
+      return json(409, {
+        error: 'Your account has changed. Please sign in again.'
+      });
+    }
 
-    if (!checkPassword(password, customer.password_hash)) {
+    // Verify the current password.
+
+    if (!checkPassword(
+      password,
+      customer.password_hash
+    )) {
+
+      if (attempt === 'last_attempt') {
+        return json(429, {
+          error: 'Too many incorrect passwords. Your account is temporarily locked for 15 minutes.'
+        });
+      }
+
       return json(403, {
         error: 'Incorrect password.'
       });
     }
 
-    // Execute the secure Supabase deletion function.
-    //
-    // The database function:
-    // 1. Confirms the password hash has not changed.
-    // 2. Disconnects existing orders.
-    // 3. Deletes marketing preferences.
-    // 4. Permanently deletes the customer account.
-    //
-    // All database changes occur in one transaction.
+    // Permanently delete the authenticated account.
+    // Preserve existing orders and financial records.
 
     const deleted = await supabaseFetch(
       'rpc/makka_delete_customer_account',
@@ -123,8 +138,6 @@ exports.handler = async (event) => {
       });
     }
 
-    // Account deletion successful.
-
     return json(200, {
       ok: true,
       deleted: true,
@@ -133,9 +146,9 @@ exports.handler = async (event) => {
 
   } catch (_) {
 
-    // Do not log passwords or personal customer data.
-
-    console.error('Customer account deletion failed.');
+    console.error(
+      'Customer account deletion failed.'
+    );
 
     return json(500, {
       error: 'Unable to delete your account right now. Please try again later.'
