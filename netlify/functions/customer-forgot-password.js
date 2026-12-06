@@ -1,121 +1,679 @@
 const crypto = require('crypto');
-const { json, supabaseFetch, generateResetToken, hashResetToken, isValidEmail } = require('./_util');
+
+const {
+  json,
+  supabaseFetch,
+  generateResetToken,
+  hashResetToken,
+  isValidEmail
+} = require('./_util');
 
 const RESET_WINDOW_MINUTES = 30;
-const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL || 'support@makkahalalmeat.com';
+
+const SUPPORT_EMAIL =
+  process.env.SUPPORT_EMAIL ||
+  'support@makkahalalmeat.com';
+
 const SITE = 'https://makkahalalmeat.com';
-const GENERIC_MESSAGE = 'If that email has an account, a reset link may arrive shortly. Please check your inbox and spam folder. If you need help, contact the store.';
+
+const LOGO_URL =
+  process.env.RESEND_LOGO_URL ||
+  `${SITE}/makka-logo-email.png`;
+
+const GENERIC_MESSAGE =
+  'If that email has an account, a reset link may arrive shortly. Please check your inbox and spam folder. If you need help, contact the store.';
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
   })[c]);
 }
+
+// ==========================================
+// MAKKA BRANDED EMAIL TEMPLATE
+// ==========================================
 
 function brandedEmail({ title, preheader, bodyHtml }) {
   return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>
-body{margin:0;padding:0;background:#F6F3EE;font-family:'Helvetica Neue',Arial,sans-serif;}
-.wrap{max-width:520px;margin:32px auto;background:#fff;border-radius:16px;overflow:hidden;box-shadow:0 4px 20px rgba(0,0,0,.08);}
-.header{background:#C0272D;padding:28px 32px;text-align:center;}
-.header h1{margin:0;color:#fff;font-size:1.25rem;letter-spacing:-.01em;}
-.header p{margin:4px 0 0;color:rgba(255,255,255,.8);font-size:.82rem;}
-.body{padding:32px;}
-.body p{margin:0 0 16px;color:#3a3028;font-size:.95rem;line-height:1.6;}
-.btn{display:inline-block;background:#C0272D;color:#fff !important;text-decoration:none;padding:13px 28px;border-radius:999px;font-weight:700;font-size:.95rem;margin:8px 0 16px;}
-.footer{background:#F6F3EE;padding:20px 32px;text-align:center;color:#9A8F84;font-size:.78rem;line-height:1.5;}
-.footer a{color:#9A8F84;}
-.divider{border:none;border-top:1px solid #F0EBE4;margin:24px 0;}
-</style></head>
-<body>
-<div style="display:none;max-height:0;overflow:hidden;">${escapeHtml(preheader || title)}</div>
-<div class="wrap">
-<div class="header"><h1>★ Makka Halal Meat</h1><p>431 N Indian Creek Dr, Clarkston, GA 30021</p></div>
-<div class="body">${bodyHtml}</div>
-<div class="footer"><p>Makka Halal Meat, Inc. · 431 N Indian Creek Dr, Clarkston, GA 30021<br>
-📞 404-297-0008 · Tue–Sun 11 AM–6:30 PM · Monday closed</p>
-<p>Questions? Reply to this email or contact us at <a href="mailto:${escapeHtml(SUPPORT_EMAIL)}">${escapeHtml(SUPPORT_EMAIL)}</a></p></div>
-</div></body></html>`;
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
+  <title>${escapeHtml(title)}</title>
+</head>
+
+<body style="
+  margin:0;
+  padding:0;
+  background:#FAF5EA;
+  font-family:Arial,Helvetica,sans-serif;
+">
+
+<div style="
+  display:none;
+  max-height:0;
+  overflow:hidden;
+  opacity:0;
+  font-size:1px;
+  line-height:1px;
+">
+  ${escapeHtml(preheader || title)}
+</div>
+
+<table
+  role="presentation"
+  width="100%"
+  cellpadding="0"
+  cellspacing="0"
+  border="0"
+  bgcolor="#FAF5EA"
+>
+<tr>
+<td align="center" style="padding:24px 12px;">
+
+<table
+  role="presentation"
+  width="100%"
+  cellpadding="0"
+  cellspacing="0"
+  border="0"
+  style="
+    max-width:600px;
+    background:#FFFFFF;
+    border-radius:18px;
+    overflow:hidden;
+    border:1px solid #E8DFCF;
+  "
+>
+
+<!-- MAKKA LOGO HEADER -->
+
+<tr>
+<td
+  align="center"
+  bgcolor="#650914"
+  style="
+    padding:24px 24px 20px;
+    border-bottom:4px solid #C9A24B;
+  "
+>
+
+<img
+  src="${escapeHtml(LOGO_URL)}"
+  width="260"
+  alt="Makka Halal Meat"
+  style="
+    display:block;
+    margin:0 auto;
+    width:260px;
+    max-width:100%;
+    height:auto;
+    border:0;
+    color:#F3D98B;
+    font-size:26px;
+    font-weight:bold;
+  "
+>
+
+<div style="
+  font-size:13px;
+  color:#F3E9D2;
+  margin-top:12px;
+  line-height:1.5;
+">
+  431 N Indian Creek Dr<br>
+  Clarkston, GA 30021
+</div>
+
+</td>
+</tr>
+
+<!-- EMAIL CONTENT -->
+
+<tr>
+<td style="
+  padding:34px 32px 12px;
+  font-family:Arial,Helvetica,sans-serif;
+  font-size:16px;
+  line-height:1.6;
+  color:#3A322B;
+">
+
+${bodyHtml}
+
+</td>
+</tr>
+
+<!-- CUSTOMER SUPPORT -->
+
+<tr>
+<td style="padding:8px 32px 30px;">
+
+<div style="
+  border-top:1px solid #E8DFCF;
+  margin-bottom:18px;
+"></div>
+
+<div style="
+  font-family:Arial,Helvetica,sans-serif;
+  font-size:13px;
+  line-height:1.7;
+  color:#6F675E;
+">
+
+<strong style="color:#650914;">
+  Need help?
+</strong>
+
+<br>
+
+Email us at
+
+<a
+  href="mailto:${escapeHtml(SUPPORT_EMAIL)}"
+  style="
+    color:#650914;
+    text-decoration:none;
+    font-weight:600;
+  "
+>
+  ${escapeHtml(SUPPORT_EMAIL)}
+</a>
+
+<br>
+
+Call us at
+
+<a
+  href="tel:4042970008"
+  style="
+    color:#650914;
+    text-decoration:none;
+    font-weight:600;
+  "
+>
+  404-297-0008
+</a>
+
+<br><br>
+
+Tuesday to Sunday: 11:00 AM – 6:30 PM<br>
+Monday: Closed
+
+</div>
+</td>
+</tr>
+
+<!-- FOOTER -->
+
+<tr>
+<td
+  align="center"
+  bgcolor="#F6F0E4"
+  style="
+    padding:20px;
+    border-top:1px solid #E8DFCF;
+    color:#6F675E;
+    font-size:12px;
+    line-height:1.7;
+  "
+>
+
+<strong style="color:#650914;">
+  Makka Halal Meat, Inc.
+</strong>
+
+<br>
+
+431 N Indian Creek Dr<br>
+Clarkston, GA 30021
+
+<br><br>
+
+<a
+  href="${SITE}"
+  style="
+    color:#650914;
+    text-decoration:none;
+    font-weight:600;
+  "
+>
+  makkahalalmeat.com
+</a>
+
+</td>
+</tr>
+
+</table>
+
+<div style="
+  font-family:Arial,Helvetica,sans-serif;
+  font-size:12px;
+  color:#6F675E;
+  padding:18px 8px;
+">
+  &copy; ${new Date().getFullYear()} Makka Halal Meat.
+  All rights reserved.
+</div>
+
+</td>
+</tr>
+</table>
+
+</body>
+</html>`;
 }
 
-// Only the password-reset handler can call the actual delivery function.
+// ==========================================
+// PASSWORD RESET EMAIL DELIVERY
+// ==========================================
+
+// Only password reset emails are enabled.
+// Marketing, order emails and other automatic
+// emails remain disabled for Version 1.0.
+
 async function deliverResetEmail(to, bodyHtml) {
+
   const apiKey = process.env.RESEND_API_KEY;
-  const from = process.env.RESEND_FROM || `Makka Halal Meat <${SUPPORT_EMAIL}>`;
-  const subject = 'Reset your Makka Halal Meat password';
+
+  const from =
+    process.env.RESEND_FROM ||
+    `Makka Halal Meat <${SUPPORT_EMAIL}>`;
+
+  const subject =
+    'Reset your Makka Halal Meat password';
+
   if (!apiKey) return false;
+
   try {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from, to, subject, reply_to: SUPPORT_EMAIL,
-        html: brandedEmail({ title: subject, preheader: subject, bodyHtml }) }),
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) console.error('Password reset email rejected:', res.status);
+
+    const res = await fetch(
+      'https://api.resend.com/emails',
+      {
+        method: 'POST',
+
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json'
+        },
+
+        body: JSON.stringify({
+          from,
+          to,
+          subject,
+          reply_to: SUPPORT_EMAIL,
+
+          html: brandedEmail({
+            title: subject,
+            preheader:
+              'Reset your Makka password within 30 minutes.',
+            bodyHtml
+          })
+        }),
+
+        signal: AbortSignal.timeout(10000)
+      }
+    );
+
+    if (!res.ok) {
+      console.error(
+        'Password reset email rejected:',
+        res.status
+      );
+    }
+
     return res.ok;
+
   } catch (_) {
-    console.error('Password reset email delivery request failed');
+
+    console.error(
+      'Password reset email delivery request failed'
+    );
+
     return false;
   }
 }
 
-// Preserve the old export so importing functions do not crash. Other email
-// categories are intentionally disabled for v1.0 (including support emails).
+// ==========================================
+// OTHER EMAILS DISABLED
+// ==========================================
+
+// Preserve compatibility with other functions
+// that import the original sendEmail function.
+
 async function sendEmail() {
-  return { sent: false, reason: 'email_disabled' };
+  return {
+    sent: false,
+    reason: 'email_disabled'
+  };
 }
 
-exports.handler = async (event) => {
-  if (event.httpMethod !== 'POST') return json(405, { error: 'Method Not Allowed' });
-  let b;
-  try { b = JSON.parse(event.body || '{}'); }
-  catch (_) { return json(400, { error: 'Invalid request.' }); }
-  const email = String(b?.email || '').trim();
-  if (email.length > 254 || !isValidEmail(email)) return json(400, { error: 'Enter a valid email address.' });
-  const generic = () => json(200, { ok: true, message: GENERIC_MESSAGE });
-  if (!process.env.RESEND_API_KEY) {
-    return json(503, { error: 'Password recovery is temporarily unavailable. Please contact the store.' });
-  }
-  try {
-    const emailKey = email.toLowerCase();
-    const rows = await supabaseFetch(`customers?email_key=eq.${encodeURIComponent(emailKey)}&select=id,email,name,active`);
-    const person = rows?.[0];
-    if (!person || !person.active) return generic();
+// ==========================================
+// PASSWORD RESET REQUEST HANDLER
+// ==========================================
 
-    // The database serializes reservations and counts attempts before sending.
-    const recipientKey = crypto.createHash('sha256').update(emailKey).digest('hex');
-    const allowed = await supabaseFetch('rpc/makka_reserve_reset_email', {
-      method: 'POST', body: JSON.stringify({ p_recipient_key: recipientKey })
+exports.handler = async (event) => {
+
+  if (event.httpMethod !== 'POST') {
+    return json(405, {
+      error: 'Method Not Allowed'
     });
-    if (allowed !== true) return generic();
+  }
+
+  let b;
+
+  try {
+
+    b = JSON.parse(event.body || '{}');
+
+  } catch (_) {
+
+    return json(400, {
+      error: 'Invalid request.'
+    });
+  }
+
+  const email = String(b?.email || '').trim();
+
+  if (email.length > 254 || !isValidEmail(email)) {
+
+    return json(400, {
+      error: 'Enter a valid email address.'
+    });
+  }
+
+  // Prevent revealing whether a customer
+  // account exists.
+
+  const generic = () => json(200, {
+    ok: true,
+    message: GENERIC_MESSAGE
+  });
+
+  if (!process.env.RESEND_API_KEY) {
+
+    return json(503, {
+      error:
+        'Password recovery is temporarily unavailable. Please contact the store.'
+    });
+  }
+
+  try {
+
+    const emailKey = email.toLowerCase();
+
+    // Find the customer account.
+
+    const rows = await supabaseFetch(
+      `customers?email_key=eq.${encodeURIComponent(emailKey)}&select=id,email,name,active`
+    );
+
+    const person = rows?.[0];
+
+    if (!person || !person.active) {
+      return generic();
+    }
+
+    // ======================================
+    // EMAIL COST AND RATE PROTECTION
+    // ======================================
+
+    // Existing Supabase limits:
+    // 3 emails per customer per hour
+    // 80 emails per day
+    // 2,400 emails per month
+
+    const recipientKey = crypto
+      .createHash('sha256')
+      .update(emailKey)
+      .digest('hex');
+
+    const allowed = await supabaseFetch(
+      'rpc/makka_reserve_reset_email',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          p_recipient_key: recipientKey
+        })
+      }
+    );
+
+    if (allowed !== true) {
+      return generic();
+    }
+
+    // ======================================
+    // GENERATE SECURE RESET TOKEN
+    // ======================================
 
     const token = generateResetToken();
-    const expires = new Date(Date.now() + RESET_WINDOW_MINUTES * 60000).toISOString();
+
+    const expires = new Date(
+      Date.now() +
+      RESET_WINDOW_MINUTES * 60000
+    ).toISOString();
+
     const tokenHash = hashResetToken(token);
-    const saved = await supabaseFetch(`customers?id=eq.${encodeURIComponent(person.id)}&active=eq.true`, {
-      method: 'PATCH', headers: { Prefer: 'return=representation' },
-      body: JSON.stringify({ reset_token_hash: tokenHash, reset_token_expires: expires })
-    });
-    if (!saved?.length) return generic();
-    const resetUrl = `${SITE}/?reset=${encodeURIComponent(token)}&email=${encodeURIComponent(person.email)}`;
-    const accepted = await deliverResetEmail(person.email, `
-      <p>Hi${person.name ? ' <strong>' + escapeHtml(person.name) + '</strong>' : ''},</p>
-      <p>We received a request to reset the password for your Makka Halal Meat account.</p>
-      <p>Tap the button below to set a new password. This link works for <strong>${RESET_WINDOW_MINUTES} minutes</strong> and can only be used once.</p>
-      <p style="text-align:center;"><a class="btn" href="${escapeHtml(resetUrl)}">Reset my password</a></p>
-      <hr class="divider"><p style="font-size:.82rem;color:#9A8F84;">If you didn't request this, you can safely ignore this email.</p>`);
-    if (!accepted) console.error('Password reset email not confirmed by provider');
-    // Identical responses for existing, missing, rate-limited and failed accounts.
-    // Never claim that a message was delivered.
+
+    // Store only the hashed token.
+
+    const saved = await supabaseFetch(
+      `customers?id=eq.${encodeURIComponent(person.id)}&active=eq.true`,
+      {
+        method: 'PATCH',
+
+        headers: {
+          Prefer: 'return=representation'
+        },
+
+        body: JSON.stringify({
+          reset_token_hash: tokenHash,
+          reset_token_expires: expires
+        })
+      }
+    );
+
+    if (!saved?.length) {
+      return generic();
+    }
+
+    // Keep the existing website reset route.
+
+    const resetUrl =
+      `${SITE}/?reset=${encodeURIComponent(token)}&email=${encodeURIComponent(person.email)}`;
+
+    // ======================================
+    // PASSWORD RESET EMAIL CONTENT
+    // ======================================
+
+    const bodyHtml = `
+
+      <h2 style="
+        margin:0 0 22px;
+        font-size:26px;
+        line-height:1.3;
+        font-family:Georgia,serif;
+        color:#650914;
+      ">
+        Reset your password
+      </h2>
+
+      <p style="margin:0 0 16px;">
+        Hi${person.name
+          ? ' <strong>' +
+            escapeHtml(person.name) +
+            '</strong>'
+          : ''},
+      </p>
+
+      <p style="margin:0 0 16px;">
+        We received a request to reset the password
+        for your Makka Halal Meat account.
+      </p>
+
+      <p style="margin:0 0 16px;">
+        Tap the button below to create a new password.
+        This link works for
+        <strong>${RESET_WINDOW_MINUTES} minutes</strong>
+        and can only be used once.
+      </p>
+
+      <!-- RESET BUTTON -->
+
+      <table
+        role="presentation"
+        cellpadding="0"
+        cellspacing="0"
+        border="0"
+        align="center"
+        style="margin:30px auto;"
+      >
+        <tr>
+          <td
+            align="center"
+            bgcolor="#C9A24B"
+            style="border-radius:999px;"
+          >
+
+            <a
+              href="${escapeHtml(resetUrl)}"
+              style="
+                display:inline-block;
+                padding:16px 34px;
+                font-family:Arial,Helvetica,sans-serif;
+                font-size:17px;
+                font-weight:700;
+                color:#321B08;
+                text-decoration:none;
+                border-radius:999px;
+              "
+            >
+              Reset my password
+            </a>
+
+          </td>
+        </tr>
+      </table>
+
+      <!-- BACKUP RESET LINK -->
+
+      <p style="
+        margin:0 0 8px;
+        font-size:13px;
+        color:#6F675E;
+        text-align:center;
+      ">
+        Button not working? Copy and paste this
+        link into your browser:
+      </p>
+
+      <p style="
+        margin:0 0 26px;
+        font-size:12px;
+        color:#6F675E;
+        text-align:center;
+        word-break:break-all;
+      ">
+
+        <a
+          href="${escapeHtml(resetUrl)}"
+          style="color:#650914;"
+        >
+          ${escapeHtml(resetUrl)}
+        </a>
+
+      </p>
+
+      <!-- SECURITY NOTICE -->
+
+      <table
+        role="presentation"
+        width="100%"
+        cellpadding="0"
+        cellspacing="0"
+        border="0"
+      >
+        <tr>
+          <td style="
+            background:#FAF5EA;
+            border:1px solid #E8DFCF;
+            border-radius:12px;
+            padding:16px;
+            font-size:13px;
+            line-height:1.6;
+            color:#6F675E;
+          ">
+
+            <strong style="color:#650914;">
+              Security notice
+            </strong>
+
+            <br>
+
+            If you didn't request this password reset,
+            you can safely ignore this email.
+            Your password won't change.
+
+          </td>
+        </tr>
+      </table>
+
+      <p style="
+        margin:24px 0 8px;
+        font-size:15px;
+        color:#3A322B;
+      ">
+        Thank you for shopping with Makka.
+      </p>
+
+      <p style="
+        margin:0;
+        font-weight:bold;
+        color:#650914;
+      ">
+        The Makka Halal Meat Team
+      </p>
+
+    `;
+
+    // ======================================
+    // SEND THROUGH RESEND
+    // ======================================
+
+    const accepted = await deliverResetEmail(
+      person.email,
+      bodyHtml
+    );
+
+    if (!accepted) {
+
+      console.error(
+        'Password reset email not confirmed by provider'
+      );
+    }
+
+    // Never reveal whether an account exists,
+    // was rate-limited, or received an email.
+
     return generic();
+
   } catch (_) {
-    console.error('Password reset request could not be processed');
+
+    console.error(
+      'Password reset request could not be processed'
+    );
+
     return generic();
   }
 };
+
+// Preserve existing exports.
+
 module.exports.sendEmail = sendEmail;
 module.exports.brandedEmail = brandedEmail;
